@@ -158,21 +158,35 @@ Two ready profiles (the examples use placeholder paths; copy/adapt them in the L
 
 | profile | model | values | prompt |
 |---|---|---|---|
-| **Qwen4 Lang-Lock 262K** (`qwen4-langlock`) | stock Qwen4-35B-A3B | `temperature 0.45`, `top_p 0.9`, `top_k 20`, `min_p 0.02`, `presence_penalty 0`, `frequency_penalty 0`, `repeat_penalty 1.05`, `repeat_last_n 1024`, thinking = client decides | "Language lock: reply in the language of the user's most recent message … Never mix in Chinese, Japanese or Korean characters …" |
-| **Heretic Lang-Lock 262K** (`heretic-langlock`) | Qwen4-35B-A3B Heretic | `temperature 0.6`, `top_p 0.92`, `top_k 20`, `min_p 0.02`, `presence_penalty 0`, `frequency_penalty 0`, `repeat_penalty 1.05`, `repeat_last_n 1024`, thinking = off by default | "You are speaking in your usual voice and character; keep it. Language lock only: …" (no apology, no rule talk) |
+| **Qwen4 Lang-Lock 262K** (`qwen4-langlock`) | stock Qwen4-35B-A3B | `temperature 0.4`, `top_p 0.9`, `top_k 20`, `min_p 0.05`, `presence_penalty 0`, `frequency_penalty 0`, `repeat_penalty 1.05`, `repeat_last_n 1024`, thinking = client decides | 4 rules: Greeklish (Latin-letter Greek) counts as GREEK → reply in Greek script, never Greeklish; Greek only with Greek letters (no Latin glued into a Greek word); never mix scripts / no CJK anywhere; code verbatim |
+| **Heretic Lang-Lock 262K** (`heretic-langlock`) | Qwen4-35B-A3B Heretic | `temperature 0.55`, `top_p 0.92`, `top_k 20`, `min_p 0.05`, `presence_penalty 0`, `frequency_penalty 0`, `repeat_penalty 1.05`, `repeat_last_n 1024`, thinking = off by default | same Greeklish/no-mixed-script rules, persona-first ("Speak in your usual voice and character; keep it fully. The only lock is language: …") |
 
 Try it: Launch tab → load **Qwen4 Lang-Lock 262K** → **Start engine** → the engine command
-line now carries `--temperature 0.45 --top-p 0.9 --min-p 0.02 --presence-penalty 0
+line now carries `--temperature 0.4 --top-p 0.9 --min-p 0.05 --presence-penalty 0
 --frequency-penalty 0 --repeat-penalty 1.05 --top-k 20 --repeat-last-n 1024`. The engine
 log at startup prints the effective sampling. Writing to the engine **directly** (e.g. Hermes
 `seppia-local` on `:8014/v1`) bypasses the system-prompt/thinking guard — send your own
-system message there, or per-request `"temperature": 0.45, "repeat_penalty": 1.05,
+system message there, or per-request `"temperature": 0.4, "repeat_penalty": 1.05,
 "enable_thinking": false` (all accepted by `/v1/chat/completions`).
 
-What to expect: lowering temperature alone does not remove the failure (it keeps the
-most probable token on top), and `repeat_penalty` far above ~1.1 or the card's
-`presence_penalty 1.5` make output worse or are themselves suspected of mixing. Turning
-thinking off roughly halves the leak rate; the system prompt helps most on plain chat.
+What to expect (measured with the stock Qwen4-35B-A3B, 10 Greeklish prompts, non-thinking):
+- Short conversational Greeklish prompts are usually answered cleanly in Greek script; the guard
+  now reliably recognises Greeklish as Greek (the first prompt version sometimes answered such
+  messages in English with "I'm not sure what language this is").
+- Long, fact-heavy answers still leak: 3–7 of 10 answers contained a CJK/Cyrillic character or a
+  Latin fragment glued into a Greek word — at `temperature` 0.0 / 0.2 / 0.4 / 0.7 (4 / 3 / 7 / 4),
+  i.e. lowering temperature does **not** fix it, and `repeat_penalty` far above ~1.1 or the card's
+  `presence_penalty 1.5` make output worse. A longer Greeklish-aware prompt scored 8/20 leaking
+  answers vs 10/20 for the short one — better, not clean. Turning thinking off helps short answers
+  but is not a cure.
+
+The real fix is a 17.7 MiB rank-37 LoRA on `lm_head` for Qwen4-35B-A3B —
+[LPFchan/Qwen4-35B-A3B-Multilingual-Fix-LoRA](https://huggingface.co/LPFchan/Qwen4-35B-A3B-Multilingual-Fix-LoRA)
+(Apache-2.0, GGUF adapter for llama.cpp `--lora`, model card reports Greek Hanzi-mixing 35% → 0%).
+`seppia.exe serve --help-all` (v0.6.4) has **no LoRA/adapter flag**, so the suite cannot load it;
+the engine also caps per-request `logit_bias` at 1 024 token IDs, far too few to ban CJK. Until the
+engine gains `--lora`, treat Language drift as a model defect: short answers are safe, long Greek
+answers should be re-rolled, and for the Heretic finetune the adapter's fit is untested.
 
 ## Troubleshooting
 

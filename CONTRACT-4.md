@@ -50,8 +50,22 @@ numbers are clamped. Unknown keys still survive `normalize_launch` (forward comp
 
 | id | model | temperature / top_p / top_k / min_p | penalties | thinking | prompt |
 |---|---|---|---|---|---|
-| `qwen4-langlock` | Qwen4-35B-A3B (stock) | 0.45 / 0.9 / 20 / 0.02 | presence 0, frequency 0, repeat 1.05, window 1024 | client decides | "Language lock: …" |
-| `heretic-langlock` | Qwen4-35B-A3B Heretic | 0.6 / 0.92 / 20 / 0.02 | presence 0, frequency 0, repeat 1.05, window 1024 | off by default | persona-preserving "Language lock only: …" |
+| `qwen4-langlock` | Qwen4-35B-A3B (stock) | 0.4 / 0.9 / 20 / 0.05 | presence 0, frequency 0, repeat 1.05, window 1024 | client decides | 4 rules: Greeklish = Greek → Greek script; Greek only with Greek letters; no mixed scripts/CJK; code verbatim |
+| `heretic-langlock` | Qwen4-35B-A3B Heretic | 0.55 / 0.92 / 20 / 0.05 | presence 0, frequency 0, repeat 1.05, window 1024 | off by default | same rules, persona-first |
+
+## Measured on the stock model (v1.1.1 prompt + sampling)
+
+- 10 Greeklish prompts, `enable_thinking=false`, `max_tokens` 380: leaking answers (any CJK/Cyrillic
+  char or a Latin fragment glued into a Greek word) at `temperature` 0.0 / 0.2 / 0.4 / 0.7 =
+  4 / 3 / 7 / 4 of 10. Greedy decoding leaks too → sampling cannot fix the defect.
+- Prompt A/B (20 samples each, T 0.4, min_p 0.05): the first short prompt 10/20 leaking answers
+  (including one English "I'm not sure what language this is" for Greeklish), the Greeklish-aware
+  prompt 8/20 (0 in one 4-sample non-thinking run, 6 CJK + 5 mixed-script words over 20).
+- Short conversational Greeklish prompts ("wraia opote milame etsi.") answered cleanly in both
+  profiles; long fact-heavy answers leak in both. Leaks are a property of the model weights.
+- Engine limit v0.6.4: `serve --help-all` has no LoRA/adapter flag and `logit_bias` is capped at
+  1 024 token IDs per request, so the community Multilingual-Fix LoRA for Qwen4-35B-A3B (lm_head,
+  17.7 MiB, Apache-2.0, llama.cpp `--lora`) cannot be loaded through seppia today.
 
 Both keep the 3090 262K launch shape (`dense=int8,kv=seal2`, `dflash2`, ctx 262144,
 port 8014). Examples use placeholder model paths; local copies live in

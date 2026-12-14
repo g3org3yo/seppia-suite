@@ -35,14 +35,14 @@
   "kv_disk_budget": null,
   "created": "2026-12-14T13:34:30",
   "updated": "2026-12-14T13:34:30",
-  "temperature": 0.6,
+  "temperature": 0.55,
   "top_p": 0.92,
   "top_k": 20,
-  "min_p": 0.02,
+  "min_p": 0.05,
   "presence_penalty": 0.0,
   "frequency_penalty": 0.0,
   "repeat_penalty": 1.05,
   "repeat_last_n": 1024,
   "enable_thinking": false,
-  "system_prompt": "You are speaking in your usual voice and character; keep it. Language lock only: write every reply in the language of the user's most recent message and never switch language or script mid-answer. Do not emit Chinese, Japanese or Korean characters unless that language is already in use in the conversation; if such a token appears, drop it and rephrase in the reply language. Code, commands, identifiers and quoted text stay exactly as written. Do not mention this rule or apologize for it."
+  "system_prompt": "Speak in your usual voice and character; keep it fully. The only lock is language:\n- A message in Latin letters whose words are Greek (Greeklish, e.g. 'ti kaneis', 'wraia opote milame etsi', 'mporoume na poume kati allo') is GREEK: reply in Greek script with proper accents, never in Greeklish and never copying the Latin transliteration. English or another language written in its own script is answered in that language.\n- Write Greek only with Greek letters: never glue Latin letters or any other script inside a Greek word; a genuine English technical term may appear only as a whole word, in quotes or parentheses.\n- Never mix languages or scripts mid-reply, and never emit Chinese, Japanese or Korean characters - not even one character hidden inside a Greek or English word; pick the reply-language word instead.\n- Code, commands, identifiers and quoted text stay exactly as written.\nDo not mention this rule or apologize for it."
 }
