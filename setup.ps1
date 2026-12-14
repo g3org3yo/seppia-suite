@@ -8,6 +8,7 @@
         powershell -ExecutionPolicy Bypass -File .\setup.ps1
         powershell -ExecutionPolicy Bypass -File .\setup.ps1 -SetHome "D:\seppia"
         powershell -ExecutionPolicy Bypass -File .\setup.ps1 -CheckOnly
+        powershell -ExecutionPolicy Bypass -File .\setup.ps1 -Shortcut     # + desktop shortcut with the icon
 
     Nothing is written outside this folder except the `seppia_home` /
     `models_root` keys inside config\launcher_config.json.
@@ -17,6 +18,7 @@ param(
     [string]$SetHome = "",
     [string]$SetModels = "",
     [switch]$CheckOnly,
+    [switch]$Shortcut,
     [switch]$SkipVenv
 )
 
@@ -194,4 +196,9 @@ if ($engine -and (Test-Path $venvPy)) {
     Write-Host "Not ready yet - fix the lines marked [warn] above." -ForegroundColor Yellow
 }
 Write-Host ""
+if ($Shortcut) {
+    $sc = Join-Path $root "tools\create_shortcut.ps1"
+    if (Test-Path -LiteralPath $sc) { & $sc }
+    else { Write-Warn2 "tools\create_shortcut.ps1 is missing" }
+}
 if ($CheckOnly) { exit 0 }

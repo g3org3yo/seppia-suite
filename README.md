@@ -1,4 +1,4 @@
-# Seppia Suite — launcher + telemetry dashboard
+# <img src="assets/seppia-256.png" width="40" height="40" alt=""> Seppia Suite — launcher + telemetry dashboard
 
 [![Release](https://img.shields.io/github/v/release/g3org3yo/seppia-suite?sort=semver)](https://github.com/g3org3yo/seppia-suite/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
@@ -74,6 +74,28 @@ Browser: <http://127.0.0.1:8470/> — one origin for the UI, the engine and the 
 dashboard API has **no authentication**; it binds `127.0.0.1` only and must not be exposed to a LAN
 or the internet.
 
+### Desktop shortcut with the icon
+
+A `.bat` file cannot carry an icon of its own in Windows, so the suite ships a small script that
+creates a shortcut next to `Start_Seppia_Launcher.bat` wearing `assets\seppia.ico`:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\tools\create_shortcut.ps1            # Desktop
+powershell -ExecutionPolicy Bypass -File .\tools\create_shortcut.ps1 -StartMenu # + Start Menu
+powershell -ExecutionPolicy Bypass -File .\tools\create_shortcut.ps1 -Remove    # delete them
+```
+
+`setup.bat -Shortcut` does the same at the end of a setup run. The shortcut starts the console
+minimised and opens the dashboard; drag it to the taskbar to pin it. The same icon is the dashboard's
+favicon. Want to point your own shortcut at the `.bat`? Shortcut → Properties → *Change Icon* →
+`assets\seppia.ico`.
+
+| icon | |
+|---|---|
+| `assets/seppia.ico` | 7 sizes, 16→256 px — shortcuts and taskbar |
+| `assets/seppia-256.png` | source render, used in this README |
+| `webui/favicon.ico` | 16/32/48/64 px for the browser tab |
+
 ## How the suite finds the engine and the models
 
 Resolved at startup, first hit wins; the chosen source is logged
@@ -98,11 +120,13 @@ placeholders).
 | `logparse.py` | stdlib parser for the engine's own log lines (the only source of accept/queued/reuse/kernel flags) |
 | `lifecycle.py` | job object (kill-on-close), shutdown guard, dashboard heartbeat — no orphaned `seppia.exe` by default |
 | `minmax.py` | MIN/MAX telemetry: COLD/HOT split, session vs all-time, persisted to `telemetry_minmax_history.json` |
-| `webui/` | dashboard (`index.html`, `app.js`, `app.css`, `tokens.css`, `icons.svg`, `fonts/`) |
+| `webui/` | dashboard (`index.html`, `app.js`, `app.css`, `tokens.css`, `icons.svg`, `favicon.ico`, `fonts/`) |
 | `config/launcher_config.json` | **your** config (schema 2) + `ui` switches — atomic writes, `.bak` kept, gitignored; seeded on first run from detected GGUFs |
 | `config/*.example.json` | the committed template with placeholder model paths |
-| `setup.ps1`, `setup.bat` | engine discovery, `.venv` creation, dependency install (`-CheckOnly`, `-SetHome`, `-SetModels`, `-SkipVenv`) |
+| `setup.ps1`, `setup.bat` | engine discovery, `.venv` creation, dependency install (`-CheckOnly`, `-SetHome`, `-SetModels`, `-SkipVenv`, `-Shortcut`) |
 | `Start_Seppia_Launcher.bat` | picks a working interpreter, starts the backend, waits for it, opens the dashboard |
+| `assets/seppia.ico`, `assets/seppia-256.png` | the suite's icon: shortcut/taskbar (.ico, 7 sizes) and the README render |
+| `tools/create_shortcut.ps1` | makes (or `-Remove`s) the Desktop / Start Menu shortcut that wears the icon |
 | `docs/screenshots/` | the images embedded above and in the MIN/MAX section |
 | `logs/` | `suite.log` + one `engine-<timestamp>.log` per launch (gitignored) |
 | `telemetry_minmax_history.json` | all-time MIN/MAX ceilings/floors, survives restarts (gitignored) |
