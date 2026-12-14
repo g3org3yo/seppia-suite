@@ -1,0 +1,857 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Seppia Suite</title>
+<script>
+  /* read the persisted theme before first paint (dark is the default) */
+  try {
+    var t = localStorage.getItem('seppia.theme');
+    if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t;
+  } catch (e) {}
+</script>
+<script>
+  /* smoke-test harness: collects uncaught errors so a headless check can assert the page is clean */
+  window.__errs = window.__errs || [];
+  window.addEventListener('error', function (e) { window.__errs.push(String((e && e.message) || e)); });
+  window.addEventListener('unhandledrejection', function (e) {
+    var r = e && e.reason; window.__errs.push(String((r && r.message) || r));
+  });
+</script>
+<link rel="stylesheet" href="tokens.css?v=1">
+<link rel="stylesheet" href="app.css?v=8">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-mark" aria-hidden="true"><svg class="ico"><use href="icons.svg#i-chip"></use></svg></span>
+    <span class="brand-text"><strong>Seppia</strong><small>local inference suite</small></span>
+  </div>
+
+  <nav class="tabs" role="tablist" aria-label="Sections">
+    <button role="tab" type="button" id="tab-dash" aria-controls="view-dash" aria-selected="true" data-view="dash">Dashboard</button>
+    <button role="tab" type="button" id="tab-tele" aria-controls="view-tele" aria-selected="false" data-view="tele">Telemetry</button>
+    <button role="tab" type="button" id="tab-launch" aria-controls="view-launch" aria-selected="false" data-view="launch">Launch</button>
+    <button role="tab" type="button" id="tab-chat" aria-controls="view-chat" aria-selected="false" data-view="chat">Chat</button>
+    <button role="tab" type="button" id="tab-logs" aria-controls="view-logs" aria-selected="false" data-view="logs">Logs</button>
+  </nav>
+
+  <div class="topbar-right">
+    <span class="status-pill" id="statusPill" data-state="unknown" role="status" aria-live="polite">
+      <span class="dot" aria-hidden="true"></span><span id="statusPillText">Connecting…</span>
+    </span>
+    <a class="lang-btn" id="engineLink" href="#" target="_blank" rel="noopener" title="Open the seppia engine UI">
+      <span>Engine UI</span><svg class="ico"><use href="icons.svg#i-external"></use></svg>
+    </a>
+    <a class="lang-btn" href="/api/state" target="_blank" rel="noopener" title="Raw /api/state JSON">API</a>
+    <button class="btn btn-danger" id="quitBtn" type="button" title="Stop the launcher process (POST /api/quit)">
+      <svg class="ico" aria-hidden="true"><use href="icons.svg#i-stop"></use></svg><span id="quitBtnText">Quit launcher</span>
+    </button>
+    <button class="icon-btn" id="themeBtn" type="button" aria-label="Toggle theme" title="Toggle theme">
+      <svg class="ico only-light"><use href="icons.svg#i-moon"></use></svg>
+      <svg class="ico only-dark"><use href="icons.svg#i-sun"></use></svg>
+    </button>
+  </div>
+</header>
+
+<div class="conn-banner" id="connBanner" hidden>
+  <svg class="ico" aria-hidden="true"><use href="icons.svg#i-alert"></use></svg>
+  <span id="connBannerText">Suite backend unreachable — retrying every 2 s.</span>
+  <button class="btn btn-sm" id="connRetry" type="button">
+    <svg class="ico"><use href="icons.svg#i-refresh"></use></svg><span>Retry now</span>
+  </button>
+</div>
+
+<main id="main">
+
+  <!-- ======================= DASHBOARD ======================= -->
+  <section class="view" id="view-dash" role="tabpanel" aria-labelledby="tab-dash">
+    <div class="view-head">
+      <div>
+        <h1>Dashboard</h1>
+        <p class="sub">Engine telemetry, sampled every <span class="mono">2</span> s from <span class="mono">/api/state</span></p>
+      </div>
+      <div class="head-actions">
+        <button class="btn" id="dashRefresh" type="button">
+          <svg class="ico"><use href="icons.svg#i-refresh"></use></svg><span>Refresh</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="metric-grid">
+      <article class="metric card" data-key="decode">
+        <header><svg class="ico"><use href="icons.svg#i-gauge"></use></svg><span>Decode</span></header>
+        <div class="metric-value"><b id="kDecode">—</b><span class="unit">tok/s</span></div>
+        <svg class="spark" viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true">
+          <path class="spark-line" data-spark="tps" d=""></path></svg>
+        <footer class="metric-foot" id="kDecodeFoot">waiting for a sample</footer>
+      </article>
+
+      <article class="metric card" data-key="prefill">
+        <header><svg class="ico"><use href="icons.svg#i-bolt"></use></svg><span>Prefill</span></header>
+        <div class="metric-value"><b id="kPrefill">—</b><span class="unit">tok/s</span></div>
+        <svg class="spark" viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true">
+          <path class="spark-line" data-spark="pre" d=""></path></svg>
+        <footer class="metric-foot" id="kPrefillFoot">waiting for a sample</footer>
+      </article>
+
+      <article class="metric card" data-key="vram">
+        <header><svg class="ico"><use href="icons.svg#i-memory"></use></svg><span>VRAM</span></header>
+        <div class="metric-value"><b id="kVram">—</b><span class="unit" id="kVramTotal">GiB</span></div>
+        <div class="meter" aria-hidden="true"><i id="kVramBar"></i></div>
+        <svg class="spark" viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true">
+          <path class="spark-line" data-spark="vram" d=""></path></svg>
+        <footer class="metric-foot" id="kVramFoot">no GPU sample</footer>
+      </article>
+
+      <article class="metric card" data-key="ctx">
+        <header><svg class="ico"><use href="icons.svg#i-tokens"></use></svg><span>Context</span></header>
+        <div class="metric-value"><b id="kCtx">—</b><span class="unit" id="kCtxMax">tok</span></div>
+        <div class="meter" aria-hidden="true"><i id="kCtxBar"></i></div>
+        <svg class="spark" viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true">
+          <path class="spark-line" data-spark="kv" d=""></path></svg>
+        <footer class="metric-foot" id="kCtxFoot">no request yet</footer>
+      </article>
+    </div>
+
+    <div class="two-col">
+      <div class="col">
+        <article class="card panel">
+          <div class="panel-bar">
+            <h2>Model &amp; engine</h2>
+            <span class="tag" id="engineTag">—</span>
+          </div>
+          <dl class="facts">
+            <div class="fact"><dt>Model</dt><dd class="mono" id="fModel">—</dd></div>
+            <div class="fact"><dt>Quant</dt><dd class="mono" id="fQuant">—</dd></div>
+            <div class="fact"><dt>Drafter</dt><dd id="fDrafter">—</dd></div>
+            <div class="fact"><dt>KV format</dt><dd id="fKv">—</dd></div>
+            <div class="fact"><dt>Ready</dt><dd id="fReady">—</dd></div>
+            <div class="fact"><dt>Uptime</dt><dd id="fUptime">—</dd></div>
+            <div class="fact"><dt>Queue</dt><dd id="fQueue">—</dd></div>
+            <div class="fact"><dt>Listen</dt><dd class="mono" id="fListen">—</dd></div>
+          </dl>
+        </article>
+
+        <article class="card panel">
+          <div class="panel-bar">
+            <h2>Speculative decoding</h2>
+            <span class="small muted">last request</span>
+          </div>
+          <dl class="facts two">
+            <div class="fact"><dt>tokens/round</dt><dd id="sTpr">—</dd></div>
+            <div class="fact"><dt>rounds</dt><dd id="sRounds">—</dd></div>
+            <div class="fact"><dt>accepted</dt><dd id="sAccepted">—</dd></div>
+            <div class="fact"><dt>drafter</dt><dd id="sDrafter">—</dd></div>
+          </dl>
+          <div class="panel-body stack tight pad-top-0">
+            <div class="stats" id="specChips">
+              <span class="chip good" id="chipAccept"><span class="k">accept/round</span><b id="sAcceptR">—</b></span>
+              <span class="chip" id="chipAcceptRate"><span class="k">accept</span><b id="sAccept">—</b></span>
+              <span class="chip" id="chipQueued"><span class="k">queued</span><b id="sQueued">—</b></span>
+              <span class="chip" id="chipReuse"><span class="k">reuse</span><b id="sReuse">—</b></span>
+              <span class="chip" id="chipReused"><span class="k">reused</span><b id="sReused">—</b></span>
+            </div>
+          </div>
+          <div class="panel-note small muted">accept/round is the engine's accepted tokens per speculative round — it exposes tokens/round, not an acceptance rate.</div>
+        </article>
+
+        <article class="card panel">
+          <div class="panel-bar">
+            <h2>Last request</h2>
+            <span class="small muted mono" id="rId">—</span>
+          </div>
+          <dl class="facts two">
+            <div class="fact"><dt>Prompt</dt><dd id="rPrompt">—</dd></div>
+            <div class="fact"><dt>Generated</dt><dd id="rGenerated">—</dd></div>
+            <div class="fact"><dt>TTFT</dt><dd id="rTtft">—</dd></div>
+            <div class="fact"><dt>Reuse</dt><dd id="rReuse">—</dd></div>
+            <div class="fact"><dt>Decode</dt><dd id="rDecode">—</dd></div>
+            <div class="fact"><dt>Prefill</dt><dd id="rPrefill">—</dd></div>
+            <div class="fact"><dt>Finish</dt><dd id="rFinish">—</dd></div>
+            <div class="fact"><dt>Reused tok</dt><dd id="rReused">—</dd></div>
+          </dl>
+        </article>
+      </div>
+
+      <div class="col">
+        <article class="card panel">
+          <div class="panel-bar"><h2>Capacity</h2><span class="small muted">of total</span></div>
+          <div class="panel-body stack">
+            <div class="gauge">
+              <div class="gauge-head"><span>VRAM</span><b id="mVramText">—</b></div>
+              <div class="meter tall" aria-hidden="true"><i id="mVramBar"></i></div>
+            </div>
+            <div class="gauge">
+              <div class="gauge-head"><span>Context</span><b id="mCtxText">—</b></div>
+              <div class="meter tall" aria-hidden="true"><i id="mCtxBar"></i></div>
+            </div>
+            <div class="gauge">
+              <div class="gauge-head"><span>Host parking</span><b id="mParkText">—</b></div>
+              <div class="meter tall" aria-hidden="true"><i id="mParkBar"></i></div>
+            </div>
+          </div>
+        </article>
+
+        <article class="card panel">
+          <div class="panel-bar">
+            <h2>GPU</h2>
+            <span class="small muted" id="gName">—</span>
+          </div>
+          <dl class="facts two">
+            <div class="fact"><dt>util</dt><dd id="gUtil">—</dd></div>
+            <div class="fact"><dt>temp</dt><dd id="gTemp">—</dd></div>
+            <div class="fact"><dt>power</dt><dd id="gPower">—</dd></div>
+            <div class="fact"><dt>VRAM</dt><dd id="gVram">—</dd></div>
+          </dl>
+          <div class="panel-body stack tight">
+            <div class="gauge">
+              <div class="gauge-head"><span>util</span><b id="gUtilText">—</b></div>
+              <div class="meter" aria-hidden="true"><i id="gUtilBar"></i></div>
+            </div>
+            <div class="gauge">
+              <div class="gauge-head"><span>power</span><b id="gPowerText">—</b></div>
+              <div class="meter" aria-hidden="true"><i id="gPowerBar"></i></div>
+            </div>
+          </div>
+        </article>
+      </div>
+    </div>
+
+    <article class="card panel">
+      <div class="panel-bar">
+        <h2>Kernel path</h2>
+        <span class="small muted mono" id="kernelSrc">logstats.flags</span>
+        <span class="tag" id="kernelTag">unknown</span>
+      </div>
+      <div class="panel-body">
+        <div class="pill-strip" id="kernelStrip">
+          <span class="kflag" data-state="unknown"><span class="dot" aria-hidden="true"></span><span>decode_graph</span><b>—</b></span>
+          <span class="kflag" data-state="unknown"><span class="dot" aria-hidden="true"></span><span>spec_graph</span><b>—</b></span>
+          <span class="kflag" data-state="unknown"><span class="dot" aria-hidden="true"></span><span>l2_hints</span><b>—</b></span>
+          <span class="kflag" data-state="unknown"><span class="dot" aria-hidden="true"></span><span>prefill_gemm_pin</span><b>—</b></span>
+          <span class="kflag" data-state="unknown"><span class="dot" aria-hidden="true"></span><span>sliding_l2_split</span><b>—</b></span>
+          <span class="kflag" data-state="unknown"><span class="dot" aria-hidden="true"></span><span>moe_mma</span><b>—</b></span>
+        </div>
+      </div>
+      <div class="panel-note small muted">Parsed from the engine's kernel-flag log line — available at <span class="mono">log_level DEBUG</span> or above.</div>
+    </article>
+  </section>
+
+  <!-- ======================= TELEMETRY ======================= -->
+  <section class="view" id="view-tele" role="tabpanel" aria-labelledby="tab-tele" hidden>
+    <div class="view-head">
+      <div>
+        <h1>Telemetry</h1>
+        <p class="sub">Deep engine data from <span class="mono">/api/state</span> · every card falls back to <span class="mono">—</span> when the engine is silent</p>
+      </div>
+      <div class="head-actions">
+        <span class="tag" id="teleStamp">—</span>
+      </div>
+    </div>
+
+    <div class="tele-grid">
+      <!-- 1. session -->
+      <article class="card panel tele-wide">
+        <div class="panel-bar">
+          <h2>Session</h2>
+          <div class="bar-left">
+            <span class="small muted">accumulated by the suite proxy since engine start</span>
+          </div>
+          <span class="tag" id="ssTag">—</span>
+        </div>
+        <div class="mini-grid">
+          <div class="mini">
+            <span class="k">requests</span>
+            <span class="v"><b id="ssRequests">—</b><span class="unit">req</span></span>
+            <span class="foot" id="ssReqFoot">—</span>
+          </div>
+          <div class="mini">
+            <span class="k">prompt tokens</span>
+            <span class="v"><b id="ssPromptTok">—</b><span class="unit">tok</span></span>
+            <span class="foot" id="ssPromptFoot">—</span>
+          </div>
+          <div class="mini">
+            <span class="k">generated tokens</span>
+            <span class="v"><b id="ssGenTok">—</b><span class="unit">tok</span></span>
+            <span class="foot" id="ssGenFoot">—</span>
+          </div>
+          <div class="mini">
+            <span class="k">uptime</span>
+            <span class="v"><b id="ssUptime">—</b></span>
+            <span class="foot" id="ssUptimeFoot">—</span>
+          </div>
+        </div>
+        <dl class="facts two">
+          <div class="fact"><dt>decode avg</dt><dd id="ssDecodeAvg">—</dd></div>
+          <div class="fact"><dt>decode p50</dt><dd id="ssDecodeP50">—</dd></div>
+          <div class="fact"><dt>decode p95</dt><dd id="ssDecodeP95">—</dd></div>
+          <div class="fact"><dt>ttft avg</dt><dd id="ssTtftAvg">—</dd></div>
+          <div class="fact"><dt>ttft p50</dt><dd id="ssTtftP50">—</dd></div>
+          <div class="fact"><dt>ttft p95</dt><dd id="ssTtftP95">—</dd></div>
+          <div class="fact"><dt>tokens/round avg</dt><dd id="ssTpr">—</dd></div>
+          <div class="fact"><dt>started at</dt><dd class="mono" id="ssStarted">—</dd></div>
+        </dl>
+      </article>
+
+      <!-- 2. request history -->
+      <article class="card panel tele-wide">
+        <div class="panel-bar">
+          <h2>Request history</h2>
+          <div class="bar-left">
+            <span class="tag" id="histCount">0 rows</span>
+            <span class="small muted">newest first · last 50 completed</span>
+          </div>
+          <div class="bar-right">
+            <button class="btn btn-sm" id="histCopy" type="button">
+              <svg class="ico"><use href="icons.svg#i-copy"></use></svg><span>Copy JSON</span>
+            </button>
+          </div>
+        </div>
+        <div class="table-wrap hist-wrap">
+          <table class="table hist-table">
+            <thead>
+              <tr>
+                <th>seq</th><th>time</th><th class="num">prompt</th><th class="num">gen</th>
+                <th class="num">ttft</th><th class="num">decode</th><th class="num">accept/rnd</th><th>finish</th>
+              </tr>
+            </thead>
+            <tbody id="histBody">
+              <tr class="empty-row"><td colspan="8">no completed requests in this session</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </article>
+
+            <!-- 3. engine spec -->
+      <article class="card panel">
+        <div class="panel-bar">
+          <h2>Engine spec</h2>
+          <span class="tag" id="esTag">—</span>
+        </div>
+        <dl class="facts">
+          <div class="fact"><dt>precision</dt><dd class="mono" id="esPrecision">—</dd></div>
+          <div class="fact"><dt>compute</dt><dd class="mono" id="esCompute">—</dd></div>
+          <div class="fact"><dt>prefill chunk</dt><dd id="esPrefillChunk">—</dd></div>
+          <div class="fact"><dt>min confidence</dt><dd id="esMinConf">—</dd></div>
+          <div class="fact"><dt>max model len</dt><dd id="esMaxLen">—</dd></div>
+          <div class="fact"><dt>modalities</dt><dd id="esModalities">—</dd></div>
+          <div class="fact"><dt>vision</dt><dd id="esVision">—</dd></div>
+          <div class="fact"><dt>edit</dt><dd id="esEdit">—</dd></div>
+          <div class="fact"><dt>serving profile</dt><dd class="mono" id="esProfile">—</dd></div>
+        </dl>
+        <details class="detail-block">
+          <summary>dense map <span class="muted small" id="esDenseLen"></span></summary>
+          <p class="densemap mono" id="esDense">—</p>
+        </details>
+      </article>
+
+            <!-- 4. gpu -->
+      <article class="card panel">
+        <div class="panel-bar">
+          <h2>GPU</h2>
+          <span class="small muted" id="gxName">—</span>
+        </div>
+        <div class="panel-body stack tight pad-bottom-0">
+          <div class="gauge">
+            <div class="gauge-head"><span>util</span><b id="gxUtilText">—</b></div>
+            <div class="meter" aria-hidden="true"><i id="gxUtilBar"></i></div>
+          </div>
+          <div class="gauge">
+            <div class="gauge-head"><span>power</span><b id="gxPowerText">—</b></div>
+            <div class="meter" aria-hidden="true"><i id="gxPowerBar"></i></div>
+          </div>
+        </div>
+        <dl class="facts two">
+          <div class="fact"><dt>temp</dt><dd id="gxTemp">—</dd></div>
+          <div class="fact"><dt>SM clock</dt><dd id="gxSm">—</dd></div>
+          <div class="fact"><dt>mem clock</dt><dd id="gxMem">—</dd></div>
+          <div class="fact"><dt>fan</dt><dd id="gxFan">—</dd></div>
+          <div class="fact"><dt>PCIe</dt><dd id="gxPcie">—</dd></div>
+          <div class="fact"><dt>VRAM</dt><dd id="gxVram">—</dd></div>
+        </dl>
+        <div class="panel-body pad-top-0">
+          <div class="subhead">throttle</div>
+          <div class="stats" id="gxThrottle">
+            <span class="chip"><span class="k">state</span><b>—</b></span>
+          </div>
+        </div>
+        <div class="panel-bar sub-bar"><h2>Processes</h2><span class="tag" id="gxProcTag">—</span></div>
+        <div class="table-wrap proc-wrap">
+          <table class="table proc-table">
+            <thead><tr><th>pid</th><th>name</th><th class="num">VRAM</th></tr></thead>
+            <tbody id="gxProcs">
+              <tr class="empty-row"><td colspan="3">no compute processes</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </article>
+
+            <!-- 5. kv cache -->
+      <article class="card panel">
+        <div class="panel-bar">
+          <h2>KV cache</h2>
+          <span class="tag" id="kvTag">—</span>
+        </div>
+        <div class="panel-body stack tight">
+          <div class="gauge">
+            <div class="gauge-head"><span>context</span><b id="kvUsedText">—</b></div>
+            <div class="meter tall" aria-hidden="true"><i id="kvUsedBar"></i></div>
+          </div>
+          <div class="gauge">
+            <div class="gauge-head"><span>grow mapping</span><b id="kvGrowText">—</b></div>
+            <div class="meter tall" aria-hidden="true"><i id="kvGrowBar"></i></div>
+          </div>
+        </div>
+        <dl class="facts two">
+          <div class="fact"><dt>format</dt><dd id="kvFormat">—</dd></div>
+          <div class="fact"><dt>bytes live</dt><dd id="kvBytes">—</dd></div>
+          <div class="fact"><dt>mapped tokens</dt><dd id="kvMappedTok">—</dd></div>
+          <div class="fact"><dt>mapped size</dt><dd id="kvMappedMiB">—</dd></div>
+          <div class="fact"><dt>disk parking</dt><dd id="kvDisk">—</dd></div>
+          <div class="fact"><dt>host parking</dt><dd id="kvHostPark">—</dd></div>
+        </dl>
+      </article>
+
+            <!-- 6. drafter -->
+      <article class="card panel">
+        <div class="panel-bar">
+          <h2>Drafter</h2>
+          <span class="tag" id="drTag">—</span>
+        </div>
+        <dl class="facts two">
+          <div class="fact"><dt>kind</dt><dd id="drKind">—</dd></div>
+          <div class="fact"><dt>layers</dt><dd id="drLayers">—</dd></div>
+          <div class="fact"><dt>block</dt><dd id="drBlock">—</dd></div>
+          <div class="fact"><dt>ring</dt><dd id="drRing">—</dd></div>
+          <div class="fact"><dt>format</dt><dd id="drFormat">—</dd></div>
+          <div class="fact"><dt>workspace</dt><dd id="drTotal">—</dd></div>
+        </dl>
+        <div class="panel-body stack tight">
+          <div class="stackbar" id="drBar" aria-hidden="true">
+            <i class="seg-1" id="drSegDraft"></i><i class="seg-2" id="drSegCommit"></i><i class="seg-3" id="drSegScratch"></i><i class="seg-4" id="drSegHeap"></i>
+          </div>
+          <div class="legend">
+            <span class="lg"><i class="sw seg-1"></i>draft <b id="drDraftV">—</b></span>
+            <span class="lg"><i class="sw seg-2"></i>commit <b id="drCommitV">—</b></span>
+            <span class="lg"><i class="sw seg-3"></i>scratch <b id="drScratchV">—</b></span>
+            <span class="lg"><i class="sw seg-4"></i>heap <b id="drHeapV">—</b></span>
+          </div>
+        </div>
+        <div class="panel-note small muted">Workspace split parsed from the engine's <span class="mono">dflash2: loaded …</span> startup line.</div>
+      </article>
+
+            <!-- 7. host -->
+      <article class="card panel">
+        <div class="panel-bar">
+          <h2>Host</h2>
+          <span class="small muted mono" id="hsCpuName">—</span>
+        </div>
+        <div class="panel-body stack tight">
+          <div class="gauge">
+            <div class="gauge-head"><span>cpu</span><b id="hsCpuText">—</b></div>
+            <div class="meter" aria-hidden="true"><i id="hsCpuBar"></i></div>
+          </div>
+          <div class="gauge">
+            <div class="gauge-head"><span>RAM</span><b id="hsRamText">—</b></div>
+            <div class="meter" aria-hidden="true"><i id="hsRamBar"></i></div>
+          </div>
+          <div class="gauge">
+            <div class="gauge-head"><span>swap</span><b id="hsSwapText">—</b></div>
+            <div class="meter" aria-hidden="true"><i id="hsSwapBar"></i></div>
+          </div>
+          <div class="gauge">
+            <div class="gauge-head"><span>host parking</span><b id="hsParkText">—</b></div>
+            <div class="meter" aria-hidden="true"><i id="hsParkBar"></i></div>
+          </div>
+        </div>
+        <dl class="facts two">
+          <div class="fact"><dt>ram free</dt><dd id="hsRamFree">—</dd></div>
+          <div class="fact"><dt>park slots</dt><dd id="hsParkSlots">—</dd></div>
+        </dl>
+      </article>
+
+            <!-- 8. log telemetry -->
+      <article class="card panel">
+        <div class="panel-bar">
+          <h2>Log telemetry</h2>
+          <span class="tag" id="lgTag">—</span>
+        </div>
+        <div class="panel-body">
+          <div class="stats" id="lgChips">
+            <span class="chip"><span class="k">accept</span><b id="lgAccept">—</b></span>
+            <span class="chip"><span class="k">accept_rate</span><b id="lgAcceptRate">—</b></span>
+            <span class="chip"><span class="k">reuse</span><b id="lgReuse">—</b></span>
+            <span class="chip"><span class="k">reused</span><b id="lgPark">—</b></span>
+            <span class="chip"><span class="k">rounds</span><b id="lgRounds">—</b></span>
+            <span class="chip"><span class="k">queued_s</span><b id="lgQueued">—</b></span>
+          </div>
+        </div>
+        <dl class="facts two raw" id="lgFacts">
+          <div class="fact"><dt>logstats</dt><dd class="na" title="no per-request log line parsed yet">not parsed</dd></div>
+        </dl>
+        <div class="panel-note small muted">Per-request lines come from the engine log (they are emitted at <span class="mono">INFO</span> too, not only DEBUG). Unknown keys render here unchanged.</div>
+      </article>
+
+      <!-- 9. min / max (CONTRACT-3) -->
+      <article class="card panel tele-wide" id="minmaxCard">
+        <div class="panel-bar">
+          <h2>Min / Max</h2>
+          <span class="req-badge min" title="lowest observed value per metric, class and scope">MIN</span>
+          <span class="req-badge max" title="highest observed value per metric, class and scope">MAX</span>
+          <div class="bar-left">
+            <div class="seg" id="mmScope" role="group" aria-label="Min/max scope">
+              <button type="button" data-scope="session" class="is-on" aria-pressed="true">Session</button>
+              <button type="button" data-scope="all" aria-pressed="false">Full (all-time)</button>
+            </div>
+            <div class="seg seg-sm" id="mmClass" role="group" aria-label="Min/max class filter">
+              <button type="button" data-class="all" class="is-on" aria-pressed="true">All</button>
+              <button type="button" data-class="cold" aria-pressed="false">Cold</button>
+              <button type="button" data-class="hot" aria-pressed="false">Hot</button>
+            </div>
+          </div>
+          <span class="tag" id="mmTag">—</span>
+        </div>
+        <div class="table-wrap mm-wrap">
+          <table class="table mm-table">
+            <thead>
+              <tr>
+                <th>METRIC</th>
+                <th class="num mm-col" id="mmHeadCold"><span class="req-badge cold">COLD</span><span class="mm-hdr">min → max</span></th>
+                <th class="num mm-col" id="mmHeadHot"><span class="req-badge hot">HOT</span><span class="mm-hdr">min → max</span></th>
+                <th class="num mm-col" id="mmHeadAll"><span class="req-badge">ALL</span><span class="mm-hdr">min → max</span></th>
+              </tr>
+            </thead>
+            <tbody id="mmBody">
+              <tr class="empty-row"><td colspan="4">waiting for /api/minmax…</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="panel-foot mm-foot" id="mmFoot">
+          <span class="mm-rule">cold = reused==0 (no prefix-cache hit) · hot = reused&gt;0 (prefix cache reused)</span>
+        </div>
+      </article>
+    </div>
+  </section>
+
+  <!-- ======================= LAUNCH ======================= -->
+  <section class="view" id="view-launch" role="tabpanel" aria-labelledby="tab-launch" hidden>
+    <div class="view-head">
+      <div>
+        <h1>Launch</h1>
+        <p class="sub">One engine per process. Settings persist to <span class="mono">PUT /api/config</span>.</p>
+      </div>
+      <div class="head-actions">
+        <span class="state-badge" id="launchBadge" data-state="offline"><span class="dot" aria-hidden="true"></span><span id="launchBadgeText">offline</span></span>
+      </div>
+    </div>
+
+    <article class="card panel">
+      <div class="panel-bar">
+        <h2>Profile</h2>
+        <div class="bar-left">
+          <label class="ctl"><span>saved</span>
+            <select id="profileSelect"><option value="">— none —</option></select>
+          </label>
+          <button class="btn btn-sm" id="btnLoadProfile" type="button">
+            <svg class="ico"><use href="icons.svg#i-download"></use></svg><span>Load</span>
+          </button>
+          <button class="btn btn-sm" id="btnSaveProfile" type="button">
+            <svg class="ico"><use href="icons.svg#i-check"></use></svg><span>Save as…</span>
+          </button>
+          <button class="btn btn-sm btn-danger" id="btnDelProfile" type="button">
+            <svg class="ico"><use href="icons.svg#i-close"></use></svg><span>Delete</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="panel-body">
+        <div class="form-grid">
+          <div class="field span-2">
+            <label for="lModel">Model</label>
+            <div class="control-row">
+              <select id="lModel"><option value="">loading models…</option></select>
+              <span class="tag good" id="lModelBadge" hidden>heretic</span>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="lCtx">Context</label>
+            <div class="control-row">
+              <select id="lCtx">
+                <option value="8192">8192</option>
+                <option value="32768">32768</option>
+                <option value="131072">131072</option>
+                <option value="262144">262144</option>
+                <option value="custom">custom…</option>
+              </select>
+              <input id="lCtxCustom" type="number" min="512" step="512" placeholder="tokens" hidden>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="lDrafter">Drafter</label>
+            <select id="lDrafter">
+              <option value="auto">auto</option>
+              <option value="none">none</option>
+              <option value="dflash2">dflash2</option>
+              <option value="dspark">dspark</option>
+              <option value="mtp">mtp</option>
+              <option value="suffix">suffix</option>
+              <option value="hybrid">hybrid</option>
+            </select>
+          </div>
+
+          <div class="field span-2">
+            <label for="lDrafterPath">Drafter path</label>
+            <input id="lDrafterPath" type="text" class="mono" placeholder="C:/models/your-drafter" spellcheck="false">
+          </div>
+
+          <div class="field">
+            <label for="lKv">KV format</label>
+            <select id="lKv">
+              <option value="seal2">seal2</option>
+              <option value="seal3">seal3</option>
+              <option value="seal4">seal4</option>
+              <option value="tq4">tq4</option>
+              <option value="int8">int8</option>
+              <option value="fp8">fp8</option>
+              <option value="bf16">bf16</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="lDense">Dense</label>
+            <select id="lDense">
+              <option value="default">default</option>
+              <option value="int8">int8</option>
+              <option value="q5_k">q5_k</option>
+              <option value="q8_0">q8_0</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="lHost">Host</label>
+            <input id="lHost" type="text" class="mono" placeholder="127.0.0.1" spellcheck="false">
+          </div>
+
+          <div class="field">
+            <label for="lPort">Port</label>
+            <input id="lPort" type="number" min="1" max="65535" placeholder="8014">
+          </div>
+
+          <div class="field">
+            <label for="lDevice">CUDA device</label>
+            <input id="lDevice" type="number" min="0" max="15" placeholder="0">
+          </div>
+
+          <div class="field">
+            <label for="lVram">VRAM budget</label>
+            <input id="lVram" type="text" class="mono" placeholder="auto / 22gb" spellcheck="false">
+          </div>
+
+          <div class="field">
+            <label for="lLogLevel">Log level</label>
+            <select id="lLogLevel">
+              <option value="INFO">INFO</option>
+              <option value="DEBUG">DEBUG</option>
+              <option value="WARN">WARN</option>
+              <option value="ERROR">ERROR</option>
+              <option value="TRACE">TRACE</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="lApiKey">API key <span class="muted">(optional)</span></label>
+            <input id="lApiKey" type="password" class="mono" placeholder="none" autocomplete="off" spellcheck="false">
+          </div>
+
+          <div class="field span-2">
+            <label>Flags</label>
+            <div class="control-row checks">
+              <label class="check"><input type="checkbox" id="lEmbed"><span>embed_host</span></label>
+              <label class="check"><input type="checkbox" id="lKvGrow"><span>kv_grow</span></label>
+            </div>
+          </div>
+
+          <div class="field span-all">
+            <label for="lExtra">Extra args <span class="muted">(one flag per line)</span></label>
+            <textarea id="lExtra" rows="3" class="mono" spellcheck="false" placeholder="--prefill-chunk 2048&#10;--min-confidence 0.8"></textarea>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel-foot action-row">
+        <button class="btn btn-primary" id="btnLaunch" type="button">
+          <svg class="ico"><use href="icons.svg#i-play"></use></svg><span>Launch</span>
+        </button>
+        <button class="btn btn-danger" id="btnStop" type="button" disabled>
+          <svg class="ico"><use href="icons.svg#i-stop"></use></svg><span>Stop</span>
+        </button>
+        <button class="btn" id="btnRestart" type="button" disabled>
+          <svg class="ico"><use href="icons.svg#i-refresh"></use></svg><span>Restart</span>
+        </button>
+        <p class="launch-status" id="launchStatus" role="status" aria-live="polite">
+          <span class="dot" aria-hidden="true"></span><span id="launchStatusText">checking engine…</span>
+        </p>
+      </div>
+    </article>
+
+    <article class="card panel" id="onCloseCard">
+      <div class="panel-bar">
+        <h2>On close</h2>
+        <div class="bar-left">
+          <span class="small muted">dashboard X · Quit launcher · supervisor death</span>
+        </div>
+        <span class="tag" id="closeTag">—</span>
+      </div>
+      <div class="panel-body stack">
+        <label class="switch-row" for="optStopEngine">
+          <span class="switch"><input type="checkbox" id="optStopEngine" checked><i aria-hidden="true"></i></span>
+          <span class="switch-text">
+            <b>Stop engine on Launcher close</b>
+            <small>Closing the dashboard window or quitting the launcher stops the engine and frees VRAM.</small>
+          </span>
+        </label>
+        <label class="switch-row" id="rowStopForce" for="optStopForce">
+          <span class="switch"><input type="checkbox" id="optStopForce"><i aria-hidden="true"></i></span>
+          <span class="switch-text">
+            <b>…even if a request is streaming</b>
+            <small>Off: wait for the active stream to finish, then stop. On: kill it immediately.</small>
+          </span>
+        </label>
+      </div>
+      <div class="panel-note small muted">
+        Persisted as <span class="mono">config.ui.stop_engine_on_exit</span> /
+        <span class="mono">config.ui.stop_on_close_force</span> through <span class="mono">PUT /api/config</span>.
+        The dashboard also sends a <span class="mono">2 s</span> heartbeat; a lost window arms the bounded close wait.
+      </div>
+    </article>
+  </section>
+
+  <!-- ======================= CHAT ======================= -->
+  <section class="view" id="view-chat" role="tabpanel" aria-labelledby="tab-chat" hidden>
+    <div class="view-head">
+      <div>
+        <h1>Chat</h1>
+        <p class="sub">Streamed from <span class="mono">POST /api/chat</span> · reasoning collapses into a thinking block</p>
+      </div>
+      <div class="head-actions">
+        <button class="btn" id="chatReset" type="button">
+          <svg class="ico"><use href="icons.svg#i-refresh"></use></svg><span>New chat</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="chat-layout">
+      <article class="card panel chat-panel">
+        <div class="panel-bar">
+          <h2>Conversation</h2>
+          <div class="bar-right">
+            <label class="ctl"><span>max tokens</span><input id="chatMaxTokens" type="number" min="1" max="32768" step="1" value="512"></label>
+            <span class="chip" id="chatPhaseChip"><span class="k">state</span><b id="chatPhase">idle</b></span>
+            <span class="chip" id="chatTokenChip"><span class="k">tokens</span><b id="chatTokens">0</b></span>
+          </div>
+        </div>
+
+        <div class="chat-log" id="chatLog">
+          <div class="empty" id="chatEmpty">
+            <svg class="ico" aria-hidden="true"><use href="icons.svg#i-hub"></use></svg>
+            <strong>No messages yet</strong>
+            <span>Ask the loaded model something. <span class="mono">Ctrl</span>+<span class="mono">Enter</span> sends.</span>
+          </div>
+        </div>
+
+        <form class="composer" id="chatForm" autocomplete="off">
+          <textarea id="chatInput" rows="1" placeholder="Type a message…" spellcheck="false"></textarea>
+          <button class="btn btn-primary" id="chatSend" type="submit">
+            <svg class="ico"><use href="icons.svg#i-send"></use></svg><span>Send</span>
+          </button>
+          <button class="btn btn-danger" id="chatStop" type="button" hidden>
+            <svg class="ico"><use href="icons.svg#i-stop"></use></svg><span>Stop</span>
+          </button>
+        </form>
+      </article>
+
+      <aside class="rail">
+        <article class="card panel">
+          <div class="panel-bar"><h2>Last reply</h2><span class="small muted" id="replyWhen">—</span></div>
+          <dl class="facts">
+            <div class="fact"><dt>decode</dt><dd id="cDecode">—</dd></div>
+            <div class="fact"><dt>tokens</dt><dd id="cTokens">—</dd></div>
+            <div class="fact"><dt>ttft</dt><dd id="cTtft">—</dd></div>
+            <div class="fact"><dt>tokens/round</dt><dd id="cTpr">—</dd></div>
+            <div class="fact"><dt>finish</dt><dd id="cFinish">—</dd></div>
+          </dl>
+        </article>
+
+        <article class="card panel">
+          <div class="panel-bar"><h2>Engine</h2><span class="tag" id="chatEngineTag">—</span></div>
+          <dl class="facts">
+            <div class="fact"><dt>model</dt><dd class="mono" id="cModel">—</dd></div>
+            <div class="fact"><dt>context</dt><dd id="cCtx">—</dd></div>
+            <div class="fact"><dt>queue</dt><dd id="cQueue">—</dd></div>
+          </dl>
+          <div class="panel-note small muted">Speeds come from <span class="mono">/api/state</span> → <span class="mono">last_request</span>; the stream itself carries no timings.</div>
+        </article>
+      </aside>
+    </div>
+  </section>
+
+  <!-- ======================= LOGS ======================= -->
+  <section class="view view-fill" id="view-logs" role="tabpanel" aria-labelledby="tab-logs" hidden>
+    <div class="view-head">
+      <div>
+        <h1>Logs</h1>
+        <p class="sub">Tail of the engine ring buffer, polled every <span class="mono">2</span> s and de-duplicated on <span class="mono">seq</span></p>
+      </div>
+      <div class="head-actions">
+        <span class="tag" id="logCount">0 lines</span>
+      </div>
+    </div>
+
+    <article class="card panel logs-panel">
+      <div class="panel-bar">
+        <h2>Engine console</h2>
+        <div class="bar-left">
+          <span class="follow-ind" id="logFollowInd" data-state="unknown">
+            <span class="dot" aria-hidden="true"></span><span>Follow engine <span class="mono">/v1/logs</span></span>
+          </span>
+        </div>
+        <div class="bar-right">
+          <label class="ctl"><input type="checkbox" id="logFollow" checked><span>autoscroll</span></label>
+          <button class="btn btn-sm" id="logCopy" type="button">
+            <svg class="ico"><use href="icons.svg#i-copy"></use></svg><span>Copy</span>
+          </button>
+          <button class="btn btn-sm" id="logClear" type="button">
+            <svg class="ico"><use href="icons.svg#i-close"></use></svg><span>Clear</span>
+          </button>
+        </div>
+      </div>
+      <div class="log" id="logBox" role="log" aria-live="off">
+        <div class="log-line log-empty">waiting for log lines…</div>
+      </div>
+    </article>
+  </section>
+
+</main>
+
+<div class="toasts" id="toasts" aria-live="polite"></div>
+
+<div class="quit-overlay" id="quitOverlay" hidden role="alertdialog" aria-modal="true" aria-labelledby="quitTitle">
+  <div class="card quit-card">
+    <svg class="ico" aria-hidden="true"><use href="icons.svg#i-check"></use></svg>
+    <h2 id="quitTitle">Launcher stopped</h2>
+    <p class="small muted">The suite server exited and this dashboard stopped polling. The engine and its VRAM were released by the close path on the Launch tab.</p>
+    <button class="btn" id="quitReload" type="button">
+      <svg class="ico" aria-hidden="true"><use href="icons.svg#i-refresh"></use></svg><span>Reload dashboard</span>
+    </button>
+  </div>
+</div>
+
+<script src="app.js?v=10"></script>
+</body>
+</html>

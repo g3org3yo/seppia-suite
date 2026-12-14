@@ -1,0 +1,46 @@
+# ---------------------------------------------------------------------------------------
+# Runtime state - personal, machine specific, never shared
+# ---------------------------------------------------------------------------------------
+logs/
+*.log
+telemetry_minmax_history.json
+telemetry_minmax_history.json.tmp
+
+# the real config holds this machine's model paths; the .example files are the template
+config/launcher_config.json
+config/launcher_config.json.bak
+config/profiles/*.json
+!config/profiles/*.example.json
+!config/launcher_config.example.json
+
+# ---------------------------------------------------------------------------------------
+# Python
+# ---------------------------------------------------------------------------------------
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+
+# ---------------------------------------------------------------------------------------
+# Editors / OS clutter
+# ---------------------------------------------------------------------------------------
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# ---------------------------------------------------------------------------------------
+# Scratch / superseded files
+# ---------------------------------------------------------------------------------------
+tmp/
+*.tmp
+*.bak
+*.old
+*.orig
+*.rej
+telemetry_minmax_history.json.corrupt.*
