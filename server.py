@@ -720,6 +720,19 @@ LAUNCH_DEFAULTS: Dict[str, Any] = {
     "kv_host_budget": None,     # --kv-host-budget "auto"|"8gb"
     "kv_disk": None,            # --kv-disk off|auto|DIR
     "kv_disk_budget": None,     # --kv-disk-budget SIZE
+    # ---- schema 4: sampling + language guard (CONTRACT-4) --------------------------
+    # None everywhere = "do not pass the flag": the engine falls back to the GGUF's
+    # general.sampling.* metadata (Qwen4 ships temperature=1.0, top_p=0.95, top_k=20).
+    "temperature": None,        # --temperature F        [0, 2]
+    "top_p": None,              # --top-p F              (0, 1]
+    "top_k": None,              # --top-k N              0 = off
+    "min_p": None,              # --min-p F              [0, 1]
+    "presence_penalty": None,   # --presence-penalty F   [-2, 2]
+    "frequency_penalty": None,  # --frequency-penalty F  [-2, 2]
+    "repeat_penalty": None,     # --repeat-penalty F     > 0, 1 = off
+    "repeat_last_n": None,      # --repeat-last-n N      -1 prompt+gen, 0 all gen, >0 window
+    "enable_thinking": None,    # None = client decides; True/False = default injected by /api/chat
+    "system_prompt": None,      # /api/chat adds it as the system message when the request has none
 }
 
 # Keys added by CONTRACT-2: an existing config file gains these without touching anything
@@ -737,6 +750,60 @@ V2_LAUNCH_KEYS: Dict[str, Any] = {
 }
 
 CONFIG_LOCK = threading.RLock()
+
+
+def _opt_float(v: Any, lo: float, hi: float, nd: int = 3, open_lo: bool = False) -> Optional[float]:
+    """None/''/bool/NaN -> None; otherwise clamp into [lo, hi] and round (CONTRACT-4)."""
+    if v is None or isinstance(v, bool):
+        return None
+    if isinstance(v, str) and not v.strip():
+        return None
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    if f != f:                                   # NaN
+        return None
+    step = 10.0 ** (-nd)
+    if open_lo and f <= lo:
+        f = lo + step
+    f = max(lo, min(hi, f))
+    return round(f, nd)
+
+
+def _opt_int(v: Any, lo: int, hi: int) -> Optional[int]:
+    """None/''/bool/NaN -> None; otherwise round and clamp into [lo, hi] (CONTRACT-4)."""
+    if v is None or isinstance(v, bool):
+        return None
+    if isinstance(v, str) and not v.strip():
+        return None
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    if f != f:
+        return None
+    return max(lo, min(hi, int(round(f))))
+
+
+def _opt_bool(v: Any) -> Optional[bool]:
+    """True/False/'on'/'off'/'true'/'false'/'1'/'0' -> bool; anything else -> None."""
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return bool(v)
+    if isinstance(v, str):
+        s = v.strip().lower()
+        if s in ("on", "true", "1", "yes"): return True
+        if s in ("off", "false", "0", "no"): return False
+    return None
+
+
+def _opt_text(v: Any, limit: int = 8000) -> Optional[str]:
+    if not isinstance(v, str):
+        return None
+    s = v.strip()
+    return s[:limit] if s else None
 
 
 def normalize_launch(raw: Optional[Dict[str, Any]], pid: Optional[str] = None) -> Dict[str, Any]:
@@ -782,6 +849,18 @@ def normalize_launch(raw: Optional[Dict[str, Any]], pid: Optional[str] = None) -
     out["kv_host_budget"] = out.get("kv_host_budget") or None
     out["kv_disk"] = out.get("kv_disk") or None
     out["kv_disk_budget"] = out.get("kv_disk_budget") or None
+
+    # ---- schema 4: sampling + language guard (CONTRACT-4) ---------------------------
+    out["temperature"] = _opt_float(out.get("temperature"), 0.0, 2.0, 2)
+    out["top_p"] = _opt_float(out.get("top_p"), 0.0, 1.0, 3, open_lo=True)
+    out["top_k"] = _opt_int(out.get("top_k"), 0, 1000000)
+    out["min_p"] = _opt_float(out.get("min_p"), 0.0, 1.0, 3)
+    out["presence_penalty"] = _opt_float(out.get("presence_penalty"), -2.0, 2.0, 3)
+    out["frequency_penalty"] = _opt_float(out.get("frequency_penalty"), -2.0, 2.0, 3)
+    out["repeat_penalty"] = _opt_float(out.get("repeat_penalty"), 0.0, 10.0, 3, open_lo=True)
+    out["repeat_last_n"] = _opt_int(out.get("repeat_last_n"), -1, 1000000)
+    out["enable_thinking"] = _opt_bool(out.get("enable_thinking"))
+    out["system_prompt"] = _opt_text(out.get("system_prompt"))
     return out
 
 
@@ -913,6 +992,25 @@ def build_argv(cfg: Dict[str, Any]) -> List[str]:
     max_queue = as_int(cfg.get("max_queue"), None)
     if max_queue is not None and max_queue >= 0:
         argv += ["--max-queue", str(max_queue)]
+
+    # ---- schema 4: sampling defaults (CONTRACT-4) ----------------------------------
+    # Only flags whose value is set are emitted, so a profile with none of them is
+    # byte-identical to what the launcher produced before this section existed.
+    for key, flag in (("temperature", "--temperature"), ("top_p", "--top-p"),
+                      ("min_p", "--min-p"), ("presence_penalty", "--presence-penalty"),
+                      ("frequency_penalty", "--frequency-penalty"),
+                      ("repeat_penalty", "--repeat-penalty")):
+        val = cfg.get(key)
+        if val is None or isinstance(val, bool):
+            continue
+        try:
+            argv += [flag, f"{float(val):g}"]
+        except (TypeError, ValueError):
+            pass
+    for key, flag in (("top_k", "--top-k"), ("repeat_last_n", "--repeat-last-n")):
+        iv = as_int(cfg.get(key), None)
+        if iv is not None:
+            argv += [flag, str(iv)]
 
     if cfg.get("log_level"):
         argv += ["--log-level", str(cfg["log_level"])]
@@ -3523,6 +3621,32 @@ def engine_model_id() -> Optional[str]:
     return mid
 
 
+def apply_chat_guard(body: Dict[str, Any], prof: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """CONTRACT-4 language guard for /api/chat (pure, so tests can drive it directly).
+
+    `system_prompt` is prepended as a system message ONLY when the request has no
+    system/developer message of its own; `enable_thinking` fills in the request field
+    only when neither `enable_thinking` nor `chat_template_kwargs.enable_thinking`
+    is present. Both are no-ops when the profile leaves them None.
+    """
+    if not isinstance(body, dict) or not isinstance(prof, dict):
+        return body
+    sys_prompt = prof.get("system_prompt")
+    if isinstance(sys_prompt, str) and sys_prompt.strip():
+        msgs = body.get("messages")
+        if isinstance(msgs, list) and not any(
+                isinstance(m, dict) and str(m.get("role", "")).lower() in ("system", "developer")
+                for m in msgs):
+            body["messages"] = [{"role": "system", "content": sys_prompt.strip()}] + msgs
+    think_default = prof.get("enable_thinking")
+    if isinstance(think_default, bool):
+        ctk = body.get("chat_template_kwargs")
+        has_kw = isinstance(ctk, dict) and ctk.get("enable_thinking") is not None
+        if "enable_thinking" not in body and not has_kw:
+            body["enable_thinking"] = think_default
+    return body
+
+
 @app.post("/api/chat")
 async def api_chat(request: Request):
     if not ENGINE.running():
@@ -3538,6 +3662,11 @@ async def api_chat(request: Request):
         mid = engine_model_id()
         if mid:
             body["model"] = mid
+    # CONTRACT-4 language guard: the running profile can supply a system prompt and a
+    # thinking default for plain /api/chat callers (the dashboard chat, curl, quick scripts).
+    # A request that already carries its own system/developer message is left untouched, so
+    # agent clients (Hermes, OpenCode, OpenAI SDK) keep full control of their own prompt.
+    apply_chat_guard(body, ENGINE.config if isinstance(ENGINE.config, dict) else None)
     stream = body.get("stream", True)
     body["stream"] = bool(stream)
     inject_usage = False

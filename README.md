@@ -130,8 +130,49 @@ placeholders).
 | `docs/screenshots/` | the images embedded above and in the MIN/MAX section |
 | `logs/` | `suite.log` + one `engine-<timestamp>.log` per launch (gitignored) |
 | `telemetry_minmax_history.json` | all-time MIN/MAX ceilings/floors, survives restarts (gitignored) |
-| `CONTRACT.md`, `CONTRACT-2.md`, `CONTRACT-3.md` | the API/state contract the backend and the UI both implement |
-| `tests/test_logparse.py`, `tests/test_lifecycle.py`, `tests/test_minmax.py` | 31/31, 16/16, 22/22 tests — plain `python tests\<file>.py`, no pytest |
+| `CONTRACT.md`, `CONTRACT-2.md`, `CONTRACT-3.md`, `CONTRACT-4.md` | the API/state contract the backend and the UI both implement |
+| `config/profiles/qwen4-langlock.example.json`, `config/profiles/heretic-langlock.example.json` | language-drift profiles (sampling defaults + language-lock system prompt), see [Language drift](#language-drift-cjk-code-switching) |
+| `tests/test_logparse.py`, `tests/test_lifecycle.py`, `tests/test_minmax.py`, `tests/test_sampling.py` | 31/31, 16/16, 22/22, 22/22 tests — plain `python tests\<file>.py`, no pytest |
+
+## Language drift (CJK code-switching)
+
+Qwen4-35B-A3B sometimes drops Chinese/Japanese tokens into free-form prose, more often at
+loose sampling and about twice as often in thinking mode. The engine resolves sampling as
+`built-in → GGUF general.sampling.* metadata → CLI flags → per-request API field`, and the
+Qwen4 GGUF ships the card's *thinking-mode* metadata (`temperature 1.0`, `top_p 0.95`,
+`top_k 20`) — so without flags every request samples at temperature 1.0. The profile
+fields below append the matching `seppia.exe serve` flags (only when set) and are listed
+in [CONTRACT-4.md](CONTRACT-4.md); the Launch tab has a **Sampling** block with the same ten
+inputs plus a **System prompt** box.
+
+| Launch field | engine flag | notes |
+|---|---|---|
+| temperature | `--temperature` | 0–2 |
+| top_p / top_k / min_p | `--top-p` / `--top-k` / `--min-p` | `top_k 0` = off, `min_p 0` = off |
+| presence_penalty / frequency_penalty | `--presence-penalty` / `--frequency-penalty` | 0 = off; the card's 1.5 for non-thinking is suspected of *causing* mixing |
+| repeat_penalty / repeat_last_n | `--repeat-penalty` / `--repeat-last-n` | 1 = off; window in tokens (−1 prompt+gen, 0 all generated) |
+| enable_thinking | request field `enable_thinking` | `on`/`off` = default applied by `/api/chat`; blank = client decides |
+| System prompt | system message | `/api/chat` prepends it **only when the request has no system message** |
+
+Two ready profiles (the examples use placeholder paths; copy/adapt them in the Launch tab):
+
+| profile | model | values | prompt |
+|---|---|---|---|
+| **Qwen4 Lang-Lock 262K** (`qwen4-langlock`) | stock Qwen4-35B-A3B | `temperature 0.45`, `top_p 0.9`, `top_k 20`, `min_p 0.02`, `presence_penalty 0`, `frequency_penalty 0`, `repeat_penalty 1.05`, `repeat_last_n 1024`, thinking = client decides | "Language lock: reply in the language of the user's most recent message … Never mix in Chinese, Japanese or Korean characters …" |
+| **Heretic Lang-Lock 262K** (`heretic-langlock`) | Qwen4-35B-A3B Heretic | `temperature 0.6`, `top_p 0.92`, `top_k 20`, `min_p 0.02`, `presence_penalty 0`, `frequency_penalty 0`, `repeat_penalty 1.05`, `repeat_last_n 1024`, thinking = off by default | "You are speaking in your usual voice and character; keep it. Language lock only: …" (no apology, no rule talk) |
+
+Try it: Launch tab → load **Qwen4 Lang-Lock 262K** → **Start engine** → the engine command
+line now carries `--temperature 0.45 --top-p 0.9 --min-p 0.02 --presence-penalty 0
+--frequency-penalty 0 --repeat-penalty 1.05 --top-k 20 --repeat-last-n 1024`. The engine
+log at startup prints the effective sampling. Writing to the engine **directly** (e.g. Hermes
+`seppia-local` on `:8014/v1`) bypasses the system-prompt/thinking guard — send your own
+system message there, or per-request `"temperature": 0.45, "repeat_penalty": 1.05,
+"enable_thinking": false` (all accepted by `/v1/chat/completions`).
+
+What to expect: lowering temperature alone does not remove the failure (it keeps the
+most probable token on top), and `repeat_penalty` far above ~1.1 or the card's
+`presence_penalty 1.5` make output worse or are themselves suspected of mixing. Turning
+thinking off roughly halves the leak rate; the system prompt helps most on plain chat.
 
 ## Troubleshooting
 

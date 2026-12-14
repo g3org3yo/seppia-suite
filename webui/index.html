@@ -679,6 +679,64 @@
           </div>
 
           <div class="field span-all">
+            <label>Sampling <span class="muted">(blank = engine / GGUF default — Qwen4's own metadata sets temperature 1.0, top_p 0.95, top_k 20)</span></label>
+          </div>
+
+          <div class="field">
+            <label for="lTemp">temperature</label>
+            <input id="lTemp" type="number" min="0" max="2" step="0.01" placeholder="model default">
+          </div>
+
+          <div class="field">
+            <label for="lTopP">top_p</label>
+            <input id="lTopP" type="number" min="0" max="1" step="0.01" placeholder="model default">
+          </div>
+
+          <div class="field">
+            <label for="lTopK">top_k</label>
+            <input id="lTopK" type="number" min="0" step="1" placeholder="model default">
+          </div>
+
+          <div class="field">
+            <label for="lMinP">min_p</label>
+            <input id="lMinP" type="number" min="0" max="1" step="0.01" placeholder="model default">
+          </div>
+
+          <div class="field">
+            <label for="lPresPen">presence_penalty</label>
+            <input id="lPresPen" type="number" min="-2" max="2" step="0.05" placeholder="model default">
+          </div>
+
+          <div class="field">
+            <label for="lFreqPen">frequency_penalty</label>
+            <input id="lFreqPen" type="number" min="-2" max="2" step="0.05" placeholder="model default">
+          </div>
+
+          <div class="field">
+            <label for="lRepPen">repeat_penalty</label>
+            <input id="lRepPen" type="number" min="0.5" max="2" step="0.01" placeholder="model default (1 = off)">
+          </div>
+
+          <div class="field">
+            <label for="lRepN">repeat_last_n</label>
+            <input id="lRepN" type="number" min="-1" step="1" placeholder="model default (0 = all gen)">
+          </div>
+
+          <div class="field">
+            <label for="lThink">enable_thinking</label>
+            <select id="lThink">
+              <option value="">client decides</option>
+              <option value="on">on</option>
+              <option value="off">off</option>
+            </select>
+          </div>
+
+          <div class="field span-all">
+            <label for="lSysPrompt">System prompt <span class="muted">(added by /api/chat only when a request carries no system message)</span></label>
+            <textarea id="lSysPrompt" rows="3" class="mono" spellcheck="false" placeholder="blank = none"></textarea>
+          </div>
+
+          <div class="field span-all">
             <label for="lExtra">Extra args <span class="muted">(one flag per line)</span></label>
             <textarea id="lExtra" rows="3" class="mono" spellcheck="false" placeholder="--prefill-chunk 2048&#10;--min-confidence 0.8"></textarea>
           </div>

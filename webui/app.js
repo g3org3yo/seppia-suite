@@ -27,6 +27,8 @@
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const nr = (v) => (typeof v === 'number' && isFinite(v) ? v : (v == null || v === '' ? NaN : Number(v)));
   const nf = (v, d = 1) => { const n = nr(v); return isFinite(n) ? n.toFixed(d) : '—'; };
+  /* CONTRACT-4: '' -> null so a blank sampling box means "do not pass the flag" */
+  const optNum = (v) => { const s = String(v == null ? '' : v).trim(); if (!s) return null; const n = Number(s); return Number.isFinite(n) ? n : null; };
   const ni = (v) => { const n = nr(v); return isFinite(n) ? Math.round(n).toLocaleString('en-US') : '—'; };
   const gib = (v) => { const n = nr(v); return isFinite(n) ? n / 1073741824 : NaN; };
   const clampPct = (v) => { const n = nr(v); return isFinite(n) ? Math.max(0, Math.min(100, n)) : 0; };
@@ -1533,6 +1535,14 @@
     $('#lApiKey').value = c.api_key || '';
     $('#lEmbed').checked = c.embed_host !== false;
     $('#lKvGrow').checked = c.kv_grow !== false;
+    /* CONTRACT-4 sampling + language guard */
+    const setNum = (sel, v) => { const el = $(sel); if (el) el.value = (v == null || v === '') ? '' : String(v); };
+    setNum('#lTemp', c.temperature); setNum('#lTopP', c.top_p); setNum('#lTopK', c.top_k);
+    setNum('#lMinP', c.min_p); setNum('#lPresPen', c.presence_penalty);
+    setNum('#lFreqPen', c.frequency_penalty); setNum('#lRepPen', c.repeat_penalty);
+    setNum('#lRepN', c.repeat_last_n);
+    if ($('#lThink')) $('#lThink').value = c.enable_thinking === true ? 'on' : c.enable_thinking === false ? 'off' : '';
+    if ($('#lSysPrompt')) $('#lSysPrompt').value = c.system_prompt || '';
     /* CONTRACT-3 close behaviour lives in config.ui (defaults: stop = true, force = false) */
     const ui = obj(c.ui);
     if ($('#optStopEngine')) $('#optStopEngine').checked = ui.stop_engine_on_exit !== false;
@@ -1564,6 +1574,17 @@
       log_level: $('#lLogLevel').value,
       api_key: $('#lApiKey').value || null,
       extra_args: $('#lExtra').value.split('\n').map((s) => s.trim()).filter(Boolean),
+      /* CONTRACT-4 sampling + language guard (null = do not pass the flag) */
+      temperature: optNum($('#lTemp').value),
+      top_p: optNum($('#lTopP').value),
+      top_k: optNum($('#lTopK').value),
+      min_p: optNum($('#lMinP').value),
+      presence_penalty: optNum($('#lPresPen').value),
+      frequency_penalty: optNum($('#lFreqPen').value),
+      repeat_penalty: optNum($('#lRepPen').value),
+      repeat_last_n: optNum($('#lRepN').value),
+      enable_thinking: $('#lThink').value === 'on' ? true : $('#lThink').value === 'off' ? false : null,
+      system_prompt: ($('#lSysPrompt').value || '').trim() || null,
       auto_open_dashboard: CONFIG.auto_open_dashboard !== false,
       minimize_launcher: CONFIG.minimize_launcher !== false,
       /* whole ui object, merged over whatever GET /api/config returned */
