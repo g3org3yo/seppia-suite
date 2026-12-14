@@ -731,6 +731,14 @@
             </select>
           </div>
 
+          <div class="field">
+            <label for="lLangGuard">language_guard_filter <span class="muted">(suite-side)</span></label>
+            <select id="lLangGuard">
+              <option value="">off</option>
+              <option value="on">on — strip stray CJK/Cyrillic from Greek replies</option>
+            </select>
+          </div>
+
           <div class="field span-all">
             <label for="lSysPrompt">System prompt <span class="muted">(added by /api/chat only when a request carries no system message)</span></label>
             <textarea id="lSysPrompt" rows="3" class="mono" spellcheck="false" placeholder="blank = none"></textarea>

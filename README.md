@@ -127,12 +127,13 @@ placeholders).
 | `Start_Seppia_Launcher.bat` | picks a working interpreter, starts the backend, waits for it, opens the dashboard |
 | `assets/seppia.ico`, `assets/seppia-256.png` | the suite's icon: shortcut/taskbar (.ico, 7 sizes) and the README render |
 | `tools/create_shortcut.ps1` | makes (or `-Remove`s) the Desktop / Start Menu shortcut that wears the icon |
+| `tools/merge_lora_q6k.py`, `tools/q6k_quant.py` | merge the Q6_K `lm_head` LoRA into a copy of a GGUF shard (see [Language drift](#language-drift-cjk-code-switching)) |
 | `docs/screenshots/` | the images embedded above and in the MIN/MAX section |
 | `logs/` | `suite.log` + one `engine-<timestamp>.log` per launch (gitignored) |
 | `telemetry_minmax_history.json` | all-time MIN/MAX ceilings/floors, survives restarts (gitignored) |
-| `CONTRACT.md`, `CONTRACT-2.md`, `CONTRACT-3.md`, `CONTRACT-4.md` | the API/state contract the backend and the UI both implement |
-| `config/profiles/qwen4-langlock.example.json`, `config/profiles/heretic-langlock.example.json` | language-drift profiles (sampling defaults + language-lock system prompt), see [Language drift](#language-drift-cjk-code-switching) |
-| `tests/test_logparse.py`, `tests/test_lifecycle.py`, `tests/test_minmax.py`, `tests/test_sampling.py` | 31/31, 16/16, 22/22, 22/22 tests — plain `python tests\<file>.py`, no pytest |
+| `CONTRACT.md`, `CONTRACT-2.md`, `CONTRACT-3.md`, `CONTRACT-4.md`, `CONTRACT-5.md` | the API/state contract the backend and the UI both implement |
+| `config/profiles/*.example.json` | language-drift profiles — `qwen4-langlock`, `heretic-langlock`, `qwen4-mlangfix`, `heretic-mlangfix` (sampling defaults + language-lock prompt + `language_guard_filter`), see [Language drift](#language-drift-cjk-code-switching) |
+| `tests/test_logparse.py`, `tests/test_lifecycle.py`, `tests/test_minmax.py`, `tests/test_sampling.py`, `tests/test_lang_guard.py` | 31/31, 16/16, 22/22, 22/22, 18/18 tests — plain `python tests\<file>.py`, no pytest |
 
 ## Language drift (CJK code-switching)
 
@@ -153,6 +154,7 @@ inputs plus a **System prompt** box.
 | repeat_penalty / repeat_last_n | `--repeat-penalty` / `--repeat-last-n` | 1 = off; window in tokens (−1 prompt+gen, 0 all generated) |
 | enable_thinking | request field `enable_thinking` | `on`/`off` = default applied by `/api/chat`; blank = client decides |
 | System prompt | system message | `/api/chat` prepends it **only when the request has no system message** |
+| language_guard_filter | *(suite-side, no engine flag)* | `on` = `/api/chat` strips stray CJK/Cyrillic characters from replies written in Greek (see below) |
 
 Two ready profiles (the examples use placeholder paths; copy/adapt them in the Launch tab):
 
@@ -160,6 +162,10 @@ Two ready profiles (the examples use placeholder paths; copy/adapt them in the L
 |---|---|---|---|
 | **Qwen4 Lang-Lock 262K** (`qwen4-langlock`) | stock Qwen4-35B-A3B | `temperature 0.4`, `top_p 0.9`, `top_k 20`, `min_p 0.05`, `presence_penalty 0`, `frequency_penalty 0`, `repeat_penalty 1.05`, `repeat_last_n 1024`, thinking = client decides | 4 rules: Greeklish (Latin-letter Greek) counts as GREEK → reply in Greek script, never Greeklish; Greek only with Greek letters (no Latin glued into a Greek word); never mix scripts / no CJK anywhere; code verbatim |
 | **Heretic Lang-Lock 262K** (`heretic-langlock`) | Qwen4-35B-A3B Heretic | `temperature 0.55`, `top_p 0.92`, `top_k 20`, `min_p 0.05`, `presence_penalty 0`, `frequency_penalty 0`, `repeat_penalty 1.05`, `repeat_last_n 1024`, thinking = off by default | same Greeklish/no-mixed-script rules, persona-first ("Speak in your usual voice and character; keep it fully. The only lock is language: …") |
+| **Qwen4 MLangFix 262K** (`qwen4-mlangfix`) | Qwen4-35B-A3B with the merged `lm_head` LoRA | same as `qwen4-langlock` | same prompt as `qwen4-langlock`; point `model_path` at the patched copy's shard 1 |
+| **Heretic MLangFix 262K** (`heretic-mlangfix`) | Qwen4-35B-A3B Heretic with the merged `lm_head` LoRA | same as `heretic-langlock` | same prompt as `heretic-langlock`; point `model_path` at the patched copy's shard 1 |
+
+All four enable `language_guard_filter` (CONTRACT-5).
 
 Try it: Launch tab → load **Qwen4 Lang-Lock 262K** → **Start engine** → the engine command
 line now carries `--temperature 0.4 --top-p 0.9 --min-p 0.05 --presence-penalty 0
@@ -169,24 +175,74 @@ log at startup prints the effective sampling. Writing to the engine **directly**
 system message there, or per-request `"temperature": 0.4, "repeat_penalty": 1.05,
 "enable_thinking": false` (all accepted by `/v1/chat/completions`).
 
-What to expect (measured with the stock Qwen4-35B-A3B, 10 Greeklish prompts, non-thinking):
+What to expect (10 Greeklish prompts, `enable_thinking=false`, `max_tokens` 380, stock
+Qwen4-35B-A3B vs the same model with the `lm_head` LoRA merged; "leaking" = answer contains any
+Cyrillic/CJK character, same regex on both sides):
+
+| temperature | stock Qwen4 | Qwen4 + Multilingual-Fix LoRA merged |
+|---|---|---|
+| 0.0 | 3 / 10 | 1 / 10 |
+| 0.2 | 3 / 10 | 1 / 10 |
+| 0.4 | 5 / 10 | 0 / 10 |
+| 0.7 | 3 / 10 | 0 / 10 |
+
 - Short conversational Greeklish prompts are usually answered cleanly in Greek script; the guard
   now reliably recognises Greeklish as Greek (the first prompt version sometimes answered such
   messages in English with "I'm not sure what language this is").
-- Long, fact-heavy answers still leak: 3–7 of 10 answers contained a CJK/Cyrillic character or a
-  Latin fragment glued into a Greek word — at `temperature` 0.0 / 0.2 / 0.4 / 0.7 (4 / 3 / 7 / 4),
-  i.e. lowering temperature does **not** fix it, and `repeat_penalty` far above ~1.1 or the card's
-  `presence_penalty 1.5` make output worse. A longer Greeklish-aware prompt scored 8/20 leaking
-  answers vs 10/20 for the short one — better, not clean. Turning thinking off helps short answers
-  but is not a cure.
+- Long, fact-heavy answers still leak on the stock model: 3–7 of 10 answers contained a CJK/Cyrillic
+  character or a Latin fragment glued into a Greek word — lowering temperature does **not** fix it,
+  and `repeat_penalty` far above ~1.1 or the card's `presence_penalty 1.5` make output worse.
+  A longer Greeklish-aware prompt scored 8/20 leaking answers vs 10/20 for the short one — better,
+  not clean. Turning thinking off helps short answers but is not a cure. A second stock run at
+  temperature 0.4 leaked 3/10 (run-to-run variance).
+- With the LoRA merged, the temperature 0.4 profile leaks 0/10 and the decode speed is unchanged
+  (165–174 tok/s mean across the four temperatures on an RTX 3090 with DFlash2 @ 262K `seal2`,
+  vs 149–172 tok/s for the unpatched model on the same harness — variance, the tensor shapes
+  and the Q6_K quant are identical).
+- A few residual leaks remain at low temperature (e.g. `冲突`, `кен`) and Latin letters glued
+  inside Greek words; that is what the optional suite-side filter below is for.
 
-The real fix is a 17.7 MiB rank-37 LoRA on `lm_head` for Qwen4-35B-A3B —
+### Level 1 — the weight-level fix: merge the lm_head LoRA into a copy of the GGUF
+
+`seppia.exe serve --help-all` (v0.6.4) has no `--lora` flag and caps per-request `logit_bias` at
+1 024 token IDs, so the 17.7 MiB rank-37 adapter
 [LPFchan/Qwen4-35B-A3B-Multilingual-Fix-LoRA](https://huggingface.co/LPFchan/Qwen4-35B-A3B-Multilingual-Fix-LoRA)
-(Apache-2.0, GGUF adapter for llama.cpp `--lora`, model card reports Greek Hanzi-mixing 35% → 0%).
-`seppia.exe serve --help-all` (v0.6.4) has **no LoRA/adapter flag**, so the suite cannot load it;
-the engine also caps per-request `logit_bias` at 1 024 token IDs, far too few to ban CJK. Until the
-engine gains `--lora`, treat Language drift as a model defect: short answers are safe, long Greek
-answers should be re-rolled, and for the Heretic finetune the adapter's fit is untested.
+(Apache-2.0) is merged permanently into the LM head (`output.weight`) of a **copy** of the model:
+
+- The LoRA touches only `output.weight`, which is **Q6_K** in these `UD-IQ4_XS` files — not f16.
+  `gguf-py` cannot quantize Q6_K and `llama-export-lora` wants an unquantized base, so
+  `tools/merge_lora_q6k.py` dequantizes the Q6_K rows, adds `alpha/rank * B @ A`, and requantizes
+  the same bytes in place (same offsets, same shard split, zero header changes).
+  `tools/q6k_quant.py` is a vectorised port of `quantize_row_q6_K_ref` / `make_qx_quants`
+  (`rmse_type=1`) from `ggml/src/ggml-quants.c`.
+- gguf-py gotcha: `tensor.shape` is in ggml order `[ne0, ne1]`, while `tensor.data` is the reversed
+  C-order array — `lora_a` is `(rank, in_dim)`, `lora_b` is `(out_dim, rank)`, and
+  `delta = lora_b @ lora_a * alpha / rank`. Pairing them the other way round yields a scrambled
+  delta and a visibly degraded model (the bench catches it).
+- Run it (the original folder is only read):
+  ```
+  # copy the model folder (both shards) to a new one, e.g. models/Qwen4-35B/UD-IQ4_XS-MLangFix
+  python tools/merge_lora_q6k.py \
+      models/Qwen4-35B/UD-IQ4_XS-MLangFix/Qwen4-35B-A3B-...-00001-of-00002.gguf \
+      models/Qwen4-35B/Multilingual-Fix-LoRA/qwen4-35b-a3b-multilingual-fix.gguf
+  ```
+  On a 248 320 × 2 048 head this takes ~1.7 min (1 986 560 blocks) and ends with a verification
+  against the merged float weights (`rel_rms_err ≈ 0.0177`, `cos ≈ 0.99988` — the Q6_K requant
+  noise). Point a profile's `model_path` at the copied shard 1 and launch as usual. The adapter
+  needs a recent `llama.cpp`/`gguf` package (`pip install gguf numpy`) on the machine that merges;
+  the patched model itself is plain GGUF and runs on the stock engine.
+- The same merge applies cleanly to the Heretic finetune too — its `output.weight` is also Q6_K
+  `[2048, 248320]` at the same offset and byte size. Bench on the Heretic model (same 10
+  prompts, Heretic profile prompt): leaking answers at temperature 0.4 **5/10 → 0/10**, at
+  temperature 0.7 **3/10 → 1/10**; decode speed unchanged (147 vs 151 tok/s at 0.4, 164 vs
+  170 tok/s at 0.7, DFlash2, 262K `seal2`).
+
+### Level 2 — optional suite-side filter (`language_guard_filter`, CONTRACT-5)
+
+`language_guard_filter` is an optional profile field (blank = off, no engine flag). When it is
+`on`, `/api/chat` cleans replies before they reach the browser: see
+[CONTRACT-5.md](CONTRACT-5.md). The two Lang-Lock profiles enable it. It is a safety net for the
+residual leaks, not a replacement for the merged weights.
 
 ## Troubleshooting
 

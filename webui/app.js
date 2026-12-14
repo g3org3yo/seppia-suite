@@ -1542,6 +1542,7 @@
     setNum('#lFreqPen', c.frequency_penalty); setNum('#lRepPen', c.repeat_penalty);
     setNum('#lRepN', c.repeat_last_n);
     if ($('#lThink')) $('#lThink').value = c.enable_thinking === true ? 'on' : c.enable_thinking === false ? 'off' : '';
+    if ($('#lLangGuard')) $('#lLangGuard').value = c.language_guard_filter === true ? 'on' : '';
     if ($('#lSysPrompt')) $('#lSysPrompt').value = c.system_prompt || '';
     /* CONTRACT-3 close behaviour lives in config.ui (defaults: stop = true, force = false) */
     const ui = obj(c.ui);
@@ -1584,6 +1585,7 @@
       repeat_penalty: optNum($('#lRepPen').value),
       repeat_last_n: optNum($('#lRepN').value),
       enable_thinking: $('#lThink').value === 'on' ? true : $('#lThink').value === 'off' ? false : null,
+      language_guard_filter: $('#lLangGuard').value === 'on' ? true : null,
       system_prompt: ($('#lSysPrompt').value || '').trim() || null,
       auto_open_dashboard: CONFIG.auto_open_dashboard !== false,
       minimize_launcher: CONFIG.minimize_launcher !== false,
@@ -1869,7 +1871,7 @@
 
     const m = appendMsg('assistant');
     const t0 = performance.now();
-    let content = '', reasoning = '', tokens = 0, usage = null;
+    let content = '', reasoning = '', tokens = 0, usage = null, guardNote = null;
     const history = $$('#chatLog .msg').map((x) => ({
       role: x.classList.contains('user') ? 'user' : 'assistant',
       content: (x.querySelector('.bubble') || {}).textContent || ''
@@ -1914,6 +1916,7 @@
 
           if (j.usage) usage = j.usage;
           if (typeof j.x_completion_tokens === 'number') tokens = j.x_completion_tokens;
+          if (j.x_language_guard && j.x_language_guard.removed) guardNote = j.x_language_guard;
 
           const ch = j.choices && j.choices[0];
           const delta = (ch && ch.delta) || {};
@@ -1940,6 +1943,12 @@
         throw stopErr;
       }
       m.bubble.classList.remove('streaming');
+      if (guardNote) {
+        m.err.hidden = false;
+        m.err.textContent = 'language guard: removed ' + guardNote.removed +
+          ' stray character' + (guardNote.removed === 1 ? '' : 's') +
+          (guardNote.chars ? ' (' + guardNote.chars + ')' : '') + ' from the Greek reply';
+      }
     } catch (e) {
       m.bubble.classList.remove('streaming');
       if (e.name === 'AbortError') {

@@ -733,6 +733,7 @@ LAUNCH_DEFAULTS: Dict[str, Any] = {
     "repeat_last_n": None,      # --repeat-last-n N      -1 prompt+gen, 0 all gen, >0 window
     "enable_thinking": None,    # None = client decides; True/False = default injected by /api/chat
     "system_prompt": None,      # /api/chat adds it as the system message when the request has none
+    "language_guard_filter": None,  # CONTRACT-5: /api/chat strips stray CJK/Cyrillic chars from Greek replies
 }
 
 # Keys added by CONTRACT-2: an existing config file gains these without touching anything
@@ -861,6 +862,7 @@ def normalize_launch(raw: Optional[Dict[str, Any]], pid: Optional[str] = None) -
     out["repeat_last_n"] = _opt_int(out.get("repeat_last_n"), -1, 1000000)
     out["enable_thinking"] = _opt_bool(out.get("enable_thinking"))
     out["system_prompt"] = _opt_text(out.get("system_prompt"))
+    out["language_guard_filter"] = _opt_bool(out.get("language_guard_filter"))
     return out
 
 
@@ -3647,6 +3649,140 @@ def apply_chat_guard(body: Dict[str, Any], prof: Optional[Dict[str, Any]]) -> Di
     return body
 
 
+# ---- CONTRACT-5: suite-side language leak filter (optional, per profile) --------------
+
+LEAK_RANGES = (
+    (0x0400, 0x052F),    # Cyrillic (+ supplement)
+    (0x2E80, 0x2EFF),    # CJK radicals supplement
+    (0x3040, 0x30FF),    # Hiragana / Katakana
+    (0x31F0, 0x31FF),    # Katakana phonetic extension
+    (0x3400, 0x4DBF),    # CJK unified ideographs extension A
+    (0x4E00, 0x9FFF),    # CJK unified ideographs
+    (0xAC00, 0xD7AF),    # Hangul syllables
+    (0xF900, 0xFAFF),    # CJK compatibility ideographs
+    (0x20000, 0x2FA1F),  # CJK extensions B-F
+)
+
+
+def is_leak_char(ch: str) -> bool:
+    """True for scripts that are never legitimately mixed into a Greek reply."""
+    o = ord(ch)
+    return any(lo <= o <= hi for lo, hi in LEAK_RANGES)
+
+
+def _is_greek_letter(ch: str) -> bool:
+    o = ord(ch)
+    return 0x0370 <= o <= 0x03FF or 0x1F00 <= o <= 0x1FFF
+
+
+def _is_latin_letter(ch: str) -> bool:
+    return ("A" <= ch <= "Z") or ("a" <= ch <= "z")
+
+
+class LanguageLeakFilter:
+    """Strip stray CJK/Cyrillic characters from replies that are written in Greek.
+
+    * The reply's dominant script is decided from the reply itself: once DECIDE_LETTERS
+      letters have arrived, a mostly-Greek reply is "greek", anything else passes through
+      untouched (so answers genuinely written in Chinese/Japanese/Korean or Russian are
+      never damaged).
+    * Fenced code blocks (``` ... ```) and «...» / “...” quotes are left verbatim.
+    * Incremental for SSE streaming: feed(delta_text) returns the cleaned delta ("" while
+      the opening characters are still buffered for the script decision); finish() flushes.
+    """
+
+    DECIDE_LETTERS = 12
+
+    def __init__(self) -> None:
+        self.mode: Optional[str] = None      # None | "greek" | "pass"
+        self.pending = ""
+        self.removed: List[str] = []
+        self._backticks = 0
+        self._in_fence = False
+        self._quote: Optional[str] = None
+
+    @staticmethod
+    def _counts(text: str) -> Tuple[int, int]:
+        g = l = 0
+        for ch in text:
+            if _is_greek_letter(ch):
+                g += 1
+            elif _is_latin_letter(ch):
+                l += 1
+        return g, l
+
+    def _decide(self, text: str) -> str:
+        g, l = self._counts(text)
+        return "greek" if g >= 4 and g >= l else "pass"
+
+    def feed(self, text: str) -> str:
+        if not isinstance(text, str) or not text:
+            return text if isinstance(text, str) else ""
+        if self.mode is None:
+            self.pending += text
+            g, l = self._counts(self.pending)
+            if g + l < self.DECIDE_LETTERS:
+                return ""
+            self.mode = self._decide(self.pending)
+            chunk, self.pending = self.pending, ""
+            return self._process(chunk)
+        return self._process(text)
+
+    def finish(self) -> str:
+        if self.mode is None:
+            self.mode = self._decide(self.pending) if self.pending else "pass"
+        chunk, self.pending = self.pending, ""
+        return self._process(chunk) if chunk else ""
+
+    def _process(self, text: str) -> str:
+        if self.mode != "greek" or not text:
+            return text
+        out: List[str] = []
+        for ch in text:
+            if ch == "`":
+                self._backticks += 1
+                out.append(ch)
+                if self._backticks == 3:
+                    self._in_fence = not self._in_fence
+                    self._backticks = 0
+                continue
+            self._backticks = 0
+            if self._quote is None and ch in ("«", "“"):
+                self._quote = "»" if ch == "«" else "”"
+            elif self._quote is not None and ch == self._quote:
+                self._quote = None
+            elif not self._in_fence and self._quote is None and is_leak_char(ch):
+                self.removed.append(ch)
+                continue
+            out.append(ch)
+        return "".join(out)
+
+    def report(self) -> Optional[Dict[str, Any]]:
+        if self.mode != "greek":
+            return None
+        return {"active": True, "removed": len(self.removed),
+                "chars": "".join(dict.fromkeys(self.removed))}
+
+
+def filter_chat_json(data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Apply LanguageLeakFilter in place to a non-stream chat.completion JSON body."""
+    choices = data.get("choices")
+    if not isinstance(choices, list):
+        return None
+    f = LanguageLeakFilter()
+    seen = False
+    for ch in choices:
+        if not isinstance(ch, dict):
+            continue
+        msg = ch.get("message")
+        if isinstance(msg, dict) and isinstance(msg.get("content"), str):
+            seen = True
+            msg["content"] = f.feed(msg["content"]) + f.finish()
+    if not seen:
+        return None
+    return f.report()
+
+
 @app.post("/api/chat")
 async def api_chat(request: Request):
     if not ENGINE.running():
@@ -3667,6 +3803,8 @@ async def api_chat(request: Request):
     # A request that already carries its own system/developer message is left untouched, so
     # agent clients (Hermes, OpenCode, OpenAI SDK) keep full control of their own prompt.
     apply_chat_guard(body, ENGINE.config if isinstance(ENGINE.config, dict) else None)
+    # CONTRACT-5: optional suite-side filter — strips stray CJK/Cyrillic chars from Greek replies
+    guard_on = bool((ENGINE.config or {}).get("language_guard_filter")) if isinstance(ENGINE.config, dict) else False
     stream = body.get("stream", True)
     body["stream"] = bool(stream)
     inject_usage = False
@@ -3695,6 +3833,7 @@ async def api_chat(request: Request):
             r = requests.post(url, data=json.dumps(body).encode("utf-8"), headers=headers,
                               timeout=(10, 600))
             ctype = r.headers.get("Content-Type", "application/json")
+            out_content = r.content
             try:
                 data = r.json()
                 if isinstance(data, dict):
@@ -3706,13 +3845,19 @@ async def api_chat(request: Request):
                         fr = choices[0].get("finish_reason")
                         if fr:
                             tap.finish = _finish_label(fr)
+                if guard_on and r.status_code < 400 and isinstance(data, dict):
+                    rep = filter_chat_json(data)
+                    if rep is not None:
+                        data["x_language_guard"] = rep
+                        out_content = json.dumps(data, ensure_ascii=False).encode("utf-8")
+                        ctype = "application/json"
             except ValueError:
                 pass
             if r.status_code >= 400:
                 record_chat_tap(tap, stats_before, error=f"engine returned {r.status_code}")
             elif tap.finish or tap.usage:
                 record_chat_tap(tap, stats_before)
-            return Response(content=r.content, status_code=r.status_code, media_type=ctype)
+            return Response(content=out_content, status_code=r.status_code, media_type=ctype)
         except requests.RequestException as exc:
             record_chat_tap(tap, stats_before, error=f"engine request failed: {exc}")
             return JSONResponse(status_code=502, content={"error": f"engine request failed: {exc}"})
@@ -3722,6 +3867,57 @@ async def api_chat(request: Request):
         stats_before = LOGWATCH.count
         q: "queue.Queue" = queue.Queue()
         stop = object()
+
+        guard = LanguageLeakFilter() if guard_on else None
+        tmpl: Dict[str, Any] = {"id": "chatcmpl-seppia-guard", "object": "chat.completion.chunk",
+                                "created": int(time.time()), "model": body.get("model") or ""}
+
+        def guard_flush_tail() -> None:
+            """Emit text still buffered by the filter, then the guard report (if anything was removed)."""
+            if guard is None:
+                return
+            tail_txt = guard.finish()
+            if tail_txt:
+                chunk = dict(tmpl)
+                chunk["choices"] = [{"index": 0, "delta": {"content": tail_txt}, "finish_reason": None}]
+                q.put("data: " + json.dumps(chunk, ensure_ascii=False) + "\n\n")
+            rep = guard.report()
+            if rep and rep.get("removed"):
+                q.put("event: language_guard\n")
+                q.put("data: " + json.dumps({"x_language_guard": rep}, ensure_ascii=False) + "\n\n")
+
+        def forward(line: str) -> None:
+            """Forward one SSE data line; with the guard on, delta content is cleaned before it is sent."""
+            verdict = tap.feed(line)
+            if guard is None:
+                if verdict == "usage_only" and inject_usage:
+                    return          # telemetry-only chunk: never surface it
+                q.put(line + "\n")
+                return
+            if verdict == "usage_only" and inject_usage:
+                return
+            payload = line.split("data:", 1)[1].strip()
+            if payload == "[DONE]":
+                guard_flush_tail()
+                q.put(line + "\n")
+                return
+            try:
+                obj = json.loads(payload)
+            except ValueError:
+                q.put(line + "\n")
+                return
+            if isinstance(obj, dict):
+                for k in ("id", "created", "model", "system_fingerprint"):
+                    if obj.get(k) is not None:
+                        tmpl[k] = obj[k]
+                choices = obj.get("choices")
+                if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+                    delta = choices[0].get("delta")
+                    if isinstance(delta, dict) and isinstance(delta.get("content"), str):
+                        delta["content"] = guard.feed(delta["content"])
+                        q.put("data: " + json.dumps(obj, ensure_ascii=False) + "\n")
+                        return
+            q.put(line + "\n")
 
         def pump() -> None:
             """Drain the engine stream in our own thread, then record the request there.
@@ -3734,6 +3930,7 @@ async def api_chat(request: Request):
             resp = None
             err: Optional[str] = None
             buf = ""
+            saw_done = False
             try:
                 resp = requests.post(url, data=json.dumps(body).encode("utf-8"),
                                      headers=headers, stream=True, timeout=(10, 900))
@@ -3754,18 +3951,22 @@ async def api_chat(request: Request):
                     while "\n" in buf:
                         line, buf = buf.split("\n", 1)
                         if line.strip().startswith("data:"):
-                            verdict = tap.feed(line)
-                            if verdict == "usage_only" and inject_usage:
-                                continue          # telemetry-only chunk: never surface it
-                        q.put(line + "\n")
+                            forward(line)
+                            if line.strip() == "data: [DONE]":
+                                saw_done = True
+                        else:
+                            q.put(line + "\n")
                 tail = buf.strip()
                 if tail:
                     if tail.startswith("data:"):
-                        verdict = tap.feed(tail)
-                        if verdict == "usage_only" and inject_usage:
-                            tail = ""
-                    if tail:
-                        q.put(tail if tail.endswith("\n") else tail + "\n")
+                        forward(tail)
+                        if tail.strip() == "data: [DONE]":
+                            saw_done = True
+                    else:
+                        q.put(tail + "\n")
+                if guard is not None and not saw_done:
+                    guard_flush_tail()
+                    q.put("data: [DONE]\n\n")
             except requests.RequestException as exc:
                 err = f"engine stream failed: {exc}"
                 q.put(f"data: {json.dumps({'error': err})}\n\n")
