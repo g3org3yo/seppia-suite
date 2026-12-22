@@ -160,7 +160,10 @@ Every preset keeps the reference profile's sampling (`temperature 0.55`, `top_p 
 `min_p 0.05`, `repeat_penalty 1.05`, `repeat_last_n 1024`, `enable_thinking: false`,
 `language_guard_filter: true`). Edit `model_path`, `drafter_path`, `extra_args` (the `--suffix-corpus`
 placeholder on the hybrid presets) and `ctx` for your machine. Importing never edits the active
-profile or `default_profile_id`, never contacts the engine, and never deletes profiles.
+profile or `default_profile_id`, never contacts the engine, and never deletes profiles. If you
+imported the earlier 9-preset drop, the five **superseded ids** — `qwen4-12gb-ampere`,
+`qwen4-12gb-ada`, `qwen4-12gb-blackwell`, `qwen4-16gb-ada`, `qwen4-16gb-blackwell` — are manual
+cleanup only: delete them yourself in the Launch tab (the importer never deletes profiles).
 Schema field map, per-tier reasoning, evidence labels and the full source list:
 **[presets/README.md](presets/README.md)**.
 
