@@ -506,6 +506,12 @@ main{padding:var(--ui-s6) var(--ui-s6) var(--ui-s12);max-width:1560px;margin:0 a
 .quit-card p{margin:0;line-height:1.6;max-width:34ch}
 .quit-card .btn{margin-top:var(--ui-s2)}
 
+/* ---------- 5.15b Strata-style model state ---------- */
+.ms-phase-chip b{text-transform:capitalize}
+.hist-summary{font-size:var(--ui-fs-xs);color:var(--ui-ink-muted);font-variant-numeric:tabular-nums;
+              border-top:1px solid var(--ui-line)}
+.hist-summary:empty{display:none}
+
 /* ---------- 5.16 responsive ---------- */
 @media (max-width:1180px){
   .chat-layout{grid-template-columns:1fr}

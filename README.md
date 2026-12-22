@@ -67,7 +67,9 @@ Either clone this repository or download the packaged `seppia-suite-vX.Y.Z.zip` 
 5. Start it:
 
    ```powershell
-   Start_Seppia_Launcher.bat        # or:  python server.py
+   Launch_Seppia_Hidden.vbs          # zero-window start: no console, opens the dashboard
+   Start_Seppia_Launcher.bat         # same start, with a visible progress window
+   python server.py                  # or run the backend directly
    ```
 
 Browser: <http://127.0.0.1:8470/> — one origin for the UI, the engine and the telemetry. The
@@ -96,6 +98,28 @@ favicon. Want to point your own shortcut at the `.bat`? Shortcut → Properties 
 | `assets/seppia-256.png` | source render, used in this README |
 | `webui/favicon.ico` | 16/32/48/64 px for the browser tab |
 
+## Zero-window launch
+
+`Launch_Seppia_Hidden.vbs` double-click: it runs `Start_Seppia_Launcher.bat` with window style 0 and
+returns immediately, so no cmd / Windows Terminal window ever appears.
+
+| step | file | what it does |
+|---|---|---|
+| 1 | `Launch_Seppia_Hidden.vbs` | `WScript.Shell.Run "<bat>", 0, False` — hidden, does not wait |
+| 2 | `Start_Seppia_Launcher.bat` | probes a Python that can `import fastapi, uvicorn, requests, psutil` (skips the Store stub); runs `spawn_server.py`; on failure pauses and prints the last log lines |
+| 3 | `spawn_server.py` | if `:8470` already answers → open the dashboard, exit 0 (never a second server). Else rotate `logs/suite.console.log` at ~5 MiB (one `.1` kept), spawn `server.py` detached with `CREATE_NO_WINDOW \| CREATE_NEW_PROCESS_GROUP`, echo the new console-log lines while waiting (≤ 40 s) for the port, open `http://127.0.0.1:8470/` via `os.startfile`, exit 0 |
+| 4 | `server.py` | FastAPI supervisor on `:8470`; own bind guard: `[suite] port 8470 is already in use — another suite instance is running; exiting without binding.` |
+
+Why `CREATE_NO_WINDOW`: the earlier `start /min` path inherited a console and left a hidden Windows
+Terminal / cmd (conhost) window hosting the backend after the launcher exited. Spawning with
+`CREATE_NO_WINDOW` gives the server *no* console at all (verified: `:8470` alive, no cmd / conhost /
+WindowsTerminal child), while its stdout+stderr still land in `logs/suite.console.log`.
+
+Dashboard liveness: the page posts `POST /api/ui/heartbeat` every 2 s, re-arms on `pageshow`
+(bfcache back/forward reload) so a reload never looks like a closed tab, and sends `POST /api/ui/bye`
+on `pagehide`. A second launch of the launcher reuses the running server (same pid) and just opens
+the browser.
+
 ## How the suite finds the engine and the models
 
 Resolved at startup, first hit wins; the chosen source is logged
@@ -112,6 +136,111 @@ placeholders).
 | 5 | `..\seppia\win\bin\seppia.exe` (one level up) | `%USERPROFILE%\Models` |
 | 6 | `seppia.exe` on `PATH` | — |
 
+## Launch presets (Qwen4 across GPU tiers)
+
+`presets/` ships **6 starter Launch profiles** for Qwen4-35B-A3B, one per VRAM tier, in the same
+schema this suite persists (`profiles[]` / `PUT /api/config`), with placeholder paths only:
+
+| preset | tier | `engine_profile` | dense / kv | ctx | drafter |
+|---|---|---|---|---|---|
+| `qwen4-8gb-entry` | 8 GB (experimental) | `auto` | int8 / seal2 | 65536 | dflash2 |
+| `qwen4-12gb` | 12 GB (3060 12G, 3080 Ti, 4070S, 5070 …) | `auto` | int8 / seal2 | 131072 | dflash2 |
+| `qwen4-16gb` | 16 GB (4060 Ti 16G, 4080, 5080 …) | `auto` | int8 / seal2 | 131072 | dflash2 |
+| `qwen4-24gb-ampere` | 24 GB (3090 / 3090 Ti) | `3090` | int8 / seal2 | 262144 | hybrid |
+| `qwen4-24gb-ada` | 24 GB (4090) | `4090` | int8 / seal2 | 262144 | hybrid |
+| `qwen4-32gb-blackwell` | 32 GB (5090) | `5090` | fp8 / fp8 | 262144 | hybrid |
+
+```powershell
+python presets\import_presets.py                  # validate only (dry-run, no network)
+python presets\import_presets.py --apply          # POST new ids to the running dashboard (:8470)
+python presets\import_presets.py --apply --update # also PUT ids that already exist
+```
+
+Every preset keeps the reference profile's sampling (`temperature 0.55`, `top_p 0.92`, `top_k 20`,
+`min_p 0.05`, `repeat_penalty 1.05`, `repeat_last_n 1024`, `enable_thinking: false`,
+`language_guard_filter: true`). Edit `model_path`, `drafter_path`, `extra_args` (the `--suffix-corpus`
+placeholder on the hybrid presets) and `ctx` for your machine. Importing never edits the active
+profile or `default_profile_id`, never contacts the engine, and never deletes profiles.
+Schema field map, per-tier reasoning, evidence labels and the full source list:
+**[presets/README.md](presets/README.md)**.
+
+## Benchmarks
+
+Two different things — keep them apart.
+
+### Measured (this repo's machine) — RTX 3090, `seppia v0.6.4`, 2026-12-22
+
+Qwen4-35B-A3B UD-IQ4_XS + MLangFix lm_head merge (29.84 GiB, two shards), `dense=int8`,
+`kv=seal2`, `ctx 262144`, `kv_grow on`, `engine_profile 3090`, one request at a time, prompts
+39K–63K tokens (multi-turn agent traffic, not a benchmark suite). Source:
+`logs/engine-20261222-*.log` (334 requests) via `logparse.parse_requests`.
+
+| drafter | requests | mean decode tok/s | median | p10–p90 | avg TTFT | KV reuse |
+|---|---:|---:|---:|---|---:|---:|
+| `hybrid` (DFlash2 + suffix) | 258 | 264.9 | 248.4 | 197.7–354.3 | 2.68 s | 85 % |
+| `dflash2` | 72 | 233.8 | 226.8 | 185.3–294.1 | 3.72 s | 75 % |
+| `mtp` | 2 | 180.5 | — | — | 0.36 s | 0 % |
+| `suffix` | 2 | 180.6 | — | — | 0.32 s | 0 % |
+| **plain (no drafter)** | **0** | — | — | — | — | — |
+
+*Not a controlled A/B*: workload mix and KV warmth differ per request; `mtp` / `suffix` are 2 cold
+requests each (anecdote). **No no-drafter run exists locally → draft vs no-draft is unmeasured here.**
+The six-request window behind the dashboard screenshot (avg decode 209.5 tok/s, range 152.1–265.0,
+avg TTFT 2.57 s, KV hit 65 %) is requests 1–6 of `logs/engine-20261222-031039.log` — verified.
+
+### Reference (vendor / community) — not measured here
+
+| Source | GPU | Mode | KV / ctx | Decode tok/s (All Short+Code) | 224K decode |
+|---|---|---|---:|---:|---:|
+| seppia README v0.8.0 [C] | RTX 3090 | hybrid | int8 / 262K | 455.5 | 386.0 |
+| seppia README v0.8.0 [C] | RTX 3090 | hybrid | seal2 / 512K | 436.0 | 329.4 |
+| seppia README v0.8.0 [C] | RTX 3090 | native MTP | int8 / 262K | 361.9 | 273.0 |
+| seppia README v0.8.0 [C] | RTX 3090 | plain | int8 / 262K | 207.1 | 189.0 |
+| seppia README v0.8.0 [C] | RTX 4090 | hybrid | int8 / 262K | 579.4 | 461.6 |
+| seppia README v0.8.0 [C] | RTX 4090 | hybrid | seal2 / 512K | 564.0 | 470.5 |
+| seppia README v0.8.0 [C] | RTX 4090 | native MTP | int8 / 262K | 468.6 | 416.1 |
+| seppia README v0.8.0 [C] | RTX 4090 | plain | int8 / 262K | 253.7 | 229.2 |
+| seppia README v0.8.0 [C] | RTX 3090 | LRU spill, 16 GiB | seal2 / 131K | 470.9 (15.2 GiB peak) | — |
+| seppia README v0.8.0 [C] | RTX 3090 | LRU spill, 12 GiB | seal2 / 131K | 280.9 (11.2 GiB peak) | — |
+| seppia README v0.8.0 [C] | RTX 3090 / 4090 | short ctx: plain / DSpark / DFlash2 | — | 156.2 / 223.3 / 246.0 · 207.9 / 290.3 / 337.3 | — |
+| lifeidle community report [R] | RTX 4080 SUPER 16 GB | v0.6.3, DFlash2, ctx 8192, 14gb cap | seal2 | 127.5 decode / 100.03 e2e | — |
+| seppia #395 [R] | RTX 5070 12 GB | v0.8.0, 1M ctx request | — | 110–122 (vs ~200 on v0.7.0) | — |
+
+The vendor rows are **v0.8.0** with CUDA Graphs + Mega-Graph, `temperature=0.0`, the vendor bench
+suite; the local rows are **v0.6.4** with `temperature 0.55` and real prompt traffic — the two are not
+apples-to-apples. Full vendor tables (Math / Code / Agent / 16K & 224K prefill), KV-fidelity table
+and community sources: [presets/README.md](presets/README.md).
+
+## Before you download / gotchas
+
+* **The model does not fit 24 GiB.** UD-IQ4_XS is ~29.84 GiB across two shards (20.5 GB + 11.5 GB);
+  every non-5090 preset depends on the engine's MoE expert LRU cache spilling experts to pinned host
+  RAM (`--vram-budget auto`: vendor 16 GiB → 470.9 tok/s at 15.2 GiB peak, 12 GiB → 280.9 tok/s at
+  11.2 GiB peak).
+* **Windows 11 RAM / pin limits.** The expert LRU cache + PLE table pin ~16 GiB of host RAM
+  (`32+ GiB` recommended on Linux, `48–64 GiB` on Windows because WDDM pin limits are stricter). On a
+  32 GB Windows box cap it: `env {"SEPPIA_HOST_PIN_LIMIT_MB": "5600"}` (the 4080 SUPER report [R]) or
+  `--moe-host-mb`. Default Windows limit is `min(50 % RAM, RAM − 4 GiB)`.
+* **Windows 11 console / launcher.** Use `Launch_Seppia_Hidden.vbs`; the backend runs detached with
+  `CREATE_NO_WINDOW`, so there is no console to close and no hidden Windows Terminal left behind.
+  Server output goes to `logs/suite.console.log` (rotated at ~5 MiB). Greek Windows codepage is
+  handled (`errors="replace"` on every subprocess read); `nvidia-smi` fields the driver lacks are
+  `null`, not guessed.
+* **v0.8.0 known issues** (not visible on the v0.6.4 local engine — check before upgrading):
+  #395 (12 GiB: the planner reserves 1M-context KV headroom and leaves only 52–58/256 expert slots,
+  110–122 tok/s, prefix reuse never hits), #377 (v0.8 decode slower than v0.7; 127/256 slots on v0.7),
+  #385 (seal prefill ~4× slower, prefix reuse never hits), #386 (v0.8.0 long-generation decode
+  regression on sm_86 20 GB), #360 (growable KV can leave a single decode slot on 24 GiB), #370
+  (planner fail-closes a 1M config).
+* **RTX 5060 Ti 16 GB on Windows**: prompts over ~100K tokens hit `cudaErrorIllegalAddress` in
+  v0.6.2–v0.6.4 (#116) — verify the engine version or lower `ctx`.
+* **8 GB (3060 Ti / 4060 / 5060 …) is experimental** — no vendor figure at all; `ctx 65536` and
+  `seal2` are inferences from the 12 GiB row. `sm_75` cards are unsupported.
+* **No machine paths in the repo.** Presets ship `C:/models/your-model/...` placeholders and
+  `import_presets.py` warns about them; the committed config templates use `C:/models/...` too.
+* **No fabricated clocks.** The v0.6.4 engine log carries no per-request timestamp, so the REQUEST
+  HISTORY `TIME` column shows `—` (elapsed time is in the tooltip) instead of an invented time.
+
 ## Files
 
 | path | role |
@@ -124,7 +253,10 @@ placeholders).
 | `config/launcher_config.json` | **your** config (schema 2) + `ui` switches — atomic writes, `.bak` kept, gitignored; seeded on first run from detected GGUFs |
 | `config/*.example.json` | the committed template with placeholder model paths |
 | `setup.ps1`, `setup.bat` | engine discovery, `.venv` creation, dependency install (`-CheckOnly`, `-SetHome`, `-SetModels`, `-SkipVenv`, `-Shortcut`) |
-| `Start_Seppia_Launcher.bat` | picks a working interpreter, starts the backend, waits for it, opens the dashboard |
+| `Start_Seppia_Launcher.bat` | picks a working interpreter (probes `.venv`, hermes Pythons, `python`, `py -3`), runs `spawn_server.py`, pauses with the log tail on failure |
+| `spawn_server.py` | headless launcher: duplicate-instance guard, console-log rotation (~5 MiB), detached `server.py` with `CREATE_NO_WINDOW`, live log tail, opens the dashboard |
+| `Launch_Seppia_Hidden.vbs` | zero-window start: runs `Start_Seppia_Launcher.bat` hidden and returns at once |
+| `presets/` | Qwen4 GPU-tier Launch presets (`qwen4-*.json`), `import_presets.py` (validator + optional `/api/profiles` import), `README.md` (schema, per-tier tuning, measured vs reference benchmarks) |
 | `assets/seppia.ico`, `assets/seppia-256.png` | the suite's icon: shortcut/taskbar (.ico, 7 sizes) and the README render |
 | `tools/create_shortcut.ps1` | makes (or `-Remove`s) the Desktop / Start Menu shortcut that wears the icon |
 | `tools/merge_lora_q6k.py`, `tools/q6k_quant.py` | merge the Q6_K `lm_head` LoRA into a copy of a GGUF shard (see [Language drift](#language-drift-cjk-code-switching)) |
@@ -257,7 +389,10 @@ stays clean. To recreate it: `py -3 -m venv .venv` then
 `.venv\Scripts\python.exe -m pip install fastapi uvicorn requests psutil` — or just run `setup.bat`.
 
 The `seppia-suite-server` console window *is* the backend; closing it triggers
-`cleanup(console:ctrl_close)`. Prefer the dashboard's **Quit launcher** button.
+`cleanup(console:ctrl_close)`. Prefer the dashboard's **Quit launcher** button. With the default
+`Launch_Seppia_Hidden.vbs` / `spawn_server.py` chain there is no console window at all: the backend's
+stdout+stderr go to `logs\suite.console.log`, and it stops via **Quit launcher**, the tab-close
+grace, or the job object (see [Zero-window launch](#zero-window-launch)).
 
 ## Closing the launcher cleanly
 
@@ -306,6 +441,14 @@ metric, `min`/`max`/`last`/`n` split three ways: **COLD**, **HOT** and **ALL**.
 * GPU metrics (`vram_used_mib`, `gpu_util_pct`, `gpu_temp_c`, `gpu_power_w`, `sm_clock_mhz`) are
   sampled only while the engine owns the card, so the idle-desktop baseline never becomes the
   all-time VRAM minimum; they feed `ALL` only (they are not per-request, so no COLD/HOT split).
+
+REQUEST HISTORY rows are read back from the engine log (`chat id=` / `[seppia:perf]` lines), so they
+cover proxy **and** direct `:8014` traffic and survive an engine restart; `session_snapshot()` falls
+back to the log when the proxy has not seen a request yet. The `TIME` column shows only a real
+engine-log timestamp (`HH:MM:SS`) — the v0.6.4 engine log has none for per-request lines, so it
+renders `—`; elapsed seconds are in the tooltip. The **activity feed** is a 200-entry in-memory ring
+buffer (`seq`, `ts`, `turn`, `kind`, …) exposed as `activity` in `/api/state`; after a fresh start it
+is seeded from the engine log, and server-side `seq` keeps ordering stable across reloads.
 
 The MIN/MAX screenshots above are real captures (the all-time card holds 8 requests across 7
 sessions, COLD and HOT both populated); the Launch screenshot was taken in the dashboard's demo mode

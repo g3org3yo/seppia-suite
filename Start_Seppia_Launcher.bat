@@ -10,17 +10,10 @@ echo   folder  : %CD%
 echo ================================================================
 echo.
 
-rem ---- already running? -------------------------------------------------------
-curl -s -m 2 http://127.0.0.1:8470/api/state >nul 2>&1
-if not errorlevel 1 (
-  echo [info] Seppia Suite already running - opening dashboard.
-  start "" "http://127.0.0.1:8470/"
-  popd & exit /b 0
-)
-
 rem ---- pick an interpreter that really has fastapi/uvicorn/requests/psutil ----
 rem NOTE: a plain "python" from PATH may be the Microsoft Store stub, which dies
-rem silently inside "start /min" and leaves no trace in logs\suite.log.
+rem silently when the server is spawned detached and leaves no trace in
+rem logs\suite.log.
 set "PY="
 call :probe "%~dp0.venv\Scripts\python.exe"
 for /d %%D in ("%LOCALAPPDATA%\hermes\tools\python-*") do call :probe "%%~fD\python.exe"
@@ -37,27 +30,28 @@ if not defined PY goto nopython
 
 echo [ok] interpreter: %PY%
 
-rem ---- start backend detached, then wait for it to answer ---------------------
-start "seppia-suite-server" /min %PY% server.py
-set /a TRIES=0
-:waitloop
-set /a TRIES+=1
-curl -s -m 2 http://127.0.0.1:8470/api/state >nul 2>&1
-if not errorlevel 1 goto ready
-if %TRIES% GEQ 40 goto failed
->nul "%SystemRoot%\System32\ping.exe" -n 2 127.0.0.1
-goto waitloop
-
-:ready
-echo [ok] backend ready - opening dashboard.
-start "" "http://127.0.0.1:8470/"
+rem ---- start backend (detached), wait, open the dashboard, then close ----------
+rem spawn_server.py shows live progress + the server's log lines while it starts,
+rem opens http://127.0.0.1:8470/ in the default browser, then exits so this
+rem window closes. On failure it returns 1 and we pause here with the log tail.
+if not exist "logs" mkdir "logs"
+if /i "%PY%"=="py -3" (
+  py -3 spawn_server.py
+) else (
+  "%PY%" spawn_server.py
+)
+if errorlevel 1 goto failed
+echo.
+echo [ok] dashboard opened - closing this window.
+"%SystemRoot%\System32\ping.exe" -n 2 127.0.0.1 >nul
 popd & exit /b 0
 
 :failed
 echo.
-echo [ERROR] backend did not start after 40 s.
-echo         Check logs\suite.log, and try running this in a console to see the error:
-echo             %PY% server.py
+echo [ERROR] backend did not start on http://127.0.0.1:8470/ .
+echo         Last lines of logs\suite.console.log:
+powershell -NoProfile -Command "if (Test-Path 'logs\suite.console.log') { Get-Content 'logs\suite.console.log' -Tail 25 }"
+echo.
 pause
 popd & exit /b 1
 
@@ -81,5 +75,5 @@ if errorlevel 1 (
   echo [warn] skipping %1 - missing fastapi/uvicorn/requests/psutil
   exit /b 0
 )
-set "PY=%1"
+set "PY=%~1"
 exit /b 0

@@ -703,6 +703,7 @@ def parse_startup(lines: Iterable[str]) -> Dict[str, Any]:
 
 
 _RECORD_KEYS = (
+    "ts",
     "id",
     "prompt",
     "completion",
@@ -776,6 +777,8 @@ def parse_requests(lines: Iterable[str]) -> List[Dict[str, Any]]:
             r = rec(rid)
             if r["prompt"] is None and ev.get("prompt") is not None:
                 r["prompt"] = ev.get("prompt")
+            if r["ts"] is None and ev.get("ts") is not None:
+                r["ts"] = ev.get("ts")
             last_started = rid
 
         elif kind == "request_done":
@@ -787,6 +790,8 @@ def parse_requests(lines: Iterable[str]) -> List[Dict[str, Any]]:
                 val = ev.get(key)
                 if val is not None:
                     r[key] = val
+            if r["ts"] is None and ev.get("ts") is not None:
+                r["ts"] = ev.get("ts")
             finished.add(rid)
             last_done = rid              # NOT last_started: this line is emitted after the
                                          # next request has already started, so it must not
@@ -801,6 +806,8 @@ def parse_requests(lines: Iterable[str]) -> List[Dict[str, Any]]:
                 val = ev.get(key)
                 if val is not None:
                     r[key] = val
+            if r["ts"] is None and ev.get("ts") is not None:
+                r["ts"] = ev.get("ts")
             finished.add(rid)
 
         elif kind == "perf":

@@ -306,6 +306,10 @@ NV_FIELDS: List[Tuple[str, str]] = [
     ("throttle", "clocks_throttle_reasons.active"),
     ("pcie_gen", "pcie.link.gen.current"),
     ("pcie_width", "pcie.link.width.current"),
+    # rated link capability: NVML downclocks *_current to Gen1 at idle, so the headline
+    # figure must come from *_max or the dashboard reads "Gen1 x16" whenever the GPU rests.
+    ("pcie_gen_max", "pcie.link.gen.max"),
+    ("pcie_width_max", "pcie.link.width.max"),
 ]
 NV_REQUIRED = ("name", "memory.used", "memory.total")
 
@@ -465,7 +469,7 @@ def _read_gpu() -> Optional[Dict[str, Any]]:
             out["throttle_reasons"] = [n for n in (thr or "").split(", ")
                                        if n and n != "none"]
         elif key in ("vram_used_mib", "vram_total_mib", "util_pct", "temp_c",
-                     "fan_pct", "pcie_gen", "pcie_width"):
+                     "fan_pct", "pcie_gen", "pcie_width", "pcie_gen_max", "pcie_width_max"):
             out[key] = _nv_int(val)
         else:
             n = _num(val)
@@ -570,6 +574,8 @@ def gpu_state_from_smi() -> Dict[str, Any]:
         "throttle_reasons": s.get("throttle_reasons") or [],
         "pcie_gen": s.get("pcie_gen"),
         "pcie_width": s.get("pcie_width"),
+        "pcie_gen_max": s.get("pcie_gen_max"),
+        "pcie_width_max": s.get("pcie_width_max"),
         "procs": s.get("procs") or [],
     }
 
@@ -1793,6 +1799,35 @@ class LogWatcher:
             LOG.warning("logparse.parse_requests failed: %s", exc)
         return None
 
+    def recent_requests(self, limit: Optional[int] = None) -> List[Dict[str, Any]]:
+        """Every finished per-request record in the active engine log, oldest -> newest.
+
+        This is the recovery source for REQUEST HISTORY / activity: it covers requests that
+        bypassed the :8014 proxy (direct clients, e.g. the Hermes seppia-local provider)
+        and it survives a suite restart, because it is re-parsed from the log file on every call.
+        `limit=None` returns every record (used for true sequence numbering); a positive limit
+        keeps only the newest N.
+        """
+        if logparse is None:
+            return []
+        path = self.path
+        if path is None:
+            return []
+        try:
+            size = path.stat().st_size
+            with open(path, "rb") as f:
+                f.seek(max(0, size - 8 * 1024 * 1024))   # a session log; 8 MiB tail is ample
+                blob = f.read()
+        except OSError:
+            return []
+        raw = blob.decode("utf-8", "replace").split("\n")
+        try:
+            recs = logparse.parse_requests(raw)
+        except Exception as exc:
+            LOG.warning("logparse.parse_requests failed: %s", exc)
+            return []
+        return recs[-limit:] if limit else recs
+
     def snapshot_drafter(self, min_confidence: Optional[float] = None) -> Dict[str, Any]:
         with self._lock:
             out = dict(self.drafter)
@@ -1947,6 +1982,11 @@ class EngineSupervisor:
         self.started_at: Optional[datetime] = None
         self.ready = False
         self.ready_s: Optional[float] = None
+        # Adopted-external-engine support: attached to an engine started outside this process.
+        # `running()` stays False (we own no child), so stop-on-exit never kills it; only the
+        # snapshot reflects it as live for the dashboard/telemetry.
+        self.adopted = False
+        self._adopt_probe: tuple = (0.0, False)
         self.last_error: Optional[str] = None
         self.ring: deque = deque(maxlen=RING_MAX)
         self._seq = 0
@@ -1964,6 +2004,53 @@ class EngineSupervisor:
     def running(self) -> bool:
         p = self.proc
         return bool(p is not None and p.poll() is None)
+
+    def adopt(self, host: str, port: int, log_path: Optional[Path] = None,
+              api_key: Optional[str] = None, config: Optional[Dict[str, Any]] = None) -> bool:
+        """Attach to an engine already running on `host:port` (started outside this process).
+
+        We take NO ownership: self.proc stays None, so stop-on-exit / job-object cleanup will
+        not kill an engine we didn't start. This restores LOG TELEMETRY and the log-derived
+        REQUEST HISTORY / activity / session after a dashboard (:8470) restart.
+        """
+        with self._lock:
+            self.adopted = True
+            self.host = host
+            self.port = port
+            if api_key is not None:
+                self.api_key = api_key
+            if config is not None:
+                self.config = config
+            self.log_path = log_path
+            self.started_at = datetime.now()
+        if log_path is not None:
+            try:
+                LOGWATCH.attach(log_path)
+            except Exception as exc:
+                LOG.warning("adopt: log attach failed: %s", exc)
+        try:
+            SESSION.reset(iso_now())          # fresh in-memory session; log-derived history still recovers
+        except Exception:
+            pass
+        return True
+
+    def adopted_live(self) -> bool:
+        """Cheap, cached liveness of an adopted external engine (does NOT make running() true)."""
+        if not self.adopted:
+            return False
+        now = time.time()
+        last_t, last_v = self._adopt_probe
+        if now - last_t < 2.0:
+            return last_v
+        base = self._base()
+        ok = False
+        if base:
+            try:
+                ok = requests.get(f"{base}/health", timeout=1.0).status_code == 200
+            except (requests.RequestException, ValueError):
+                ok = False
+        self._adopt_probe = (now, ok)
+        return ok
 
     def log_tail(self, n: int = 20) -> str:
         with self._lock:
@@ -2458,6 +2545,11 @@ class EngineSupervisor:
             last_error = self.last_error
             cfg = self.config
             argv = list(self.argv)
+        # An adopted external engine (started outside this process) counts as live for the
+        # dashboard; running() stays False so we never stop an engine we don't own.
+        if not (running and ready) and self.adopted and self.adopted_live():
+            running = True
+            ready = True
         uptime = int((datetime.now() - started).total_seconds()) if (running and started) else 0
         return {
             "running": running,
@@ -2812,6 +2904,8 @@ def build_state() -> Dict[str, Any]:
         "throttle_reasons": gpu.get("throttle_reasons") or [],
         "pcie_gen": gpu.get("pcie_gen"),
         "pcie_width": gpu.get("pcie_width"),
+        "pcie_gen_max": gpu.get("pcie_gen_max"),
+        "pcie_width_max": gpu.get("pcie_width_max"),
         "procs": gpu.get("procs") or [],
         "sampled_at": smi.get("sampled_at"),
     }
@@ -2827,11 +2921,20 @@ def build_state() -> Dict[str, Any]:
         "queue": queue,
         "drafter": drafter_block,
         "logstats": LOGWATCH.snapshot(),
-        "session": SESSION.snapshot(),
-        "history": SESSION.history_list(),
+        "session": session_snapshot(),
+        "history": merged_history(),
         "config": cfg,
         "profiles_count": None,
         "lifecycle": lifecycle_state(),
+        # Strata-style monitor surface: derived phase + the live activity ring buffer.
+        "live": {
+            "phase": engine_phase(snap, busy, queue),
+            "running": bool(snap["running"]),
+            "ready": bool(snap["ready"]),
+            "busy": bool(busy),
+            "queued": int(queue.get("waiting") or 0),
+        },
+        "activity": activity_with_log_fallback(),
     }
     # GPU/system samples only count while the engine is actually loaded and serving: sampling the
     # idle desktop or the engine's pre-load moment would pin the all-time VRAM minimum there.
@@ -2971,6 +3074,46 @@ async def _unhandled(request: Request, exc: Exception):
     return JSONResponse(status_code=500, content={"error": f"internal error: {exc}"})
 
 
+def _adopt_external_engine() -> None:
+    """If an engine is already answering on the configured port (started outside this process —
+    e.g. after a hard dashboard restart while the engine kept running), attach to it: set
+    host/port, attach the log watcher to its newest engine-*.log, so LOG TELEMETRY + the
+    log-derived REQUEST HISTORY / activity / session are restored. No ownership is taken, so
+    this never stops the engine. Skips cleanly when no external engine is present (normal flow)."""
+    try:
+        if ENGINE.running() or (ENGINE.adopted and LOGWATCH.path is not None):
+            return
+        cfg = load_config()
+        active = None
+        aid = cfg.get("default_profile_id")
+        for p in cfg.get("profiles") or []:
+            if p.get("id") == aid:
+                active = p
+                break
+        if active is None and (cfg.get("profiles") or []):
+            active = cfg["profiles"][0]
+        port = as_int((active or {}).get("port") or (cfg.get("server") or {}).get("port"), 8014) or 8014
+        host = (active or {}).get("host") or (cfg.get("server") or {}).get("host") or "127.0.0.1"
+        try:
+            if requests.get(f"http://{host}:{port}/health", timeout=1.5).status_code != 200:
+                return                       # no external engine here; normal start flow applies
+        except (requests.RequestException, ValueError):
+            return
+        newest = None
+        try:
+            cands = sorted(LOGS_DIR.glob("engine-*.log"), key=lambda p: p.stat().st_mtime, reverse=True)
+            if cands:
+                newest = cands[0]
+        except OSError:
+            pass
+        ENGINE.adopt(host=host, port=port, log_path=newest,
+                     api_key=(active or {}).get("api_key"), config=dict(active or {}))
+        LOG.info("adopted external engine %s:%s (log=%s); telemetry + history recovered",
+                 host, port, newest)
+    except Exception as exc:
+        LOG.warning("adopt external engine failed: %s", exc)
+
+
 @app.on_event("startup")
 def _on_startup():
     global GUARD, HEARTBEAT
@@ -2992,6 +3135,7 @@ def _on_startup():
         except Exception as exc:
             LOG.warning("ui heartbeat failed: %s", exc)
             HEARTBEAT = None
+    _adopt_external_engine()
 
 
 @app.on_event("shutdown")
@@ -3393,6 +3537,8 @@ def api_gpu():
             "throttle_reasons": s.get("throttle_reasons") or [],
             "pcie_gen": s.get("pcie_gen"),
             "pcie_width": s.get("pcie_width"),
+            "pcie_gen_max": s.get("pcie_gen_max"),
+            "pcie_width_max": s.get("pcie_width_max"),
             "procs": s.get("procs") or [],
             "sampled_at": s.get("sampled_at"),
         }
@@ -3441,6 +3587,146 @@ def api_metrics():
 _MODEL_ID_CACHE: Dict[str, Any] = {"t": 0.0, "id": None}
 
 
+# --------------------------------------------------------------------------------------
+# Live activity ring buffer (Strata-style step stream). One small event per observable
+# step of a chat turn: reasoning start, reply start, tool call, and a consolidated
+# "done" row carrying the real perf numbers once the request finishes. The dashboard
+# renders these above Request History; `turn` links the phases of one request together.
+# --------------------------------------------------------------------------------------
+
+ACTIVITY_MAX = 200
+_ACTIVITY: "deque[Dict[str, Any]]" = deque(maxlen=ACTIVITY_MAX)
+_ACTIVITY_LOCK = threading.Lock()
+_ACTIVITY_SEQ = [0]
+
+
+def activity_push(kind: str, turn: Optional[str] = None, **fields: Any) -> int:
+    with _ACTIVITY_LOCK:
+        _ACTIVITY_SEQ[0] += 1
+        ev: Dict[str, Any] = {"seq": _ACTIVITY_SEQ[0], "ts": iso_now(),
+                              "turn": turn, "kind": kind}
+        for k, v in fields.items():
+            if v is not None:
+                ev[k] = v
+        _ACTIVITY.append(ev)
+        return ev["seq"]
+
+
+def activity_list(limit: int = ACTIVITY_MAX) -> List[Dict[str, Any]]:
+    with _ACTIVITY_LOCK:
+        items = list(_ACTIVITY)
+    return items[-limit:] if limit and limit < len(items) else items
+
+
+def engine_phase(snap: Dict[str, Any], busy: bool, queue: Dict[str, Any]) -> str:
+    """Idle / Unloaded / Loading / Queued / Generating / Error - derived only from fields
+    :8014 actually reports (running/ready/busy/queue). No invented prefill-vs-decode split."""
+    if snap.get("last_error"):
+        return "error"
+    if not snap.get("running"):
+        return "unloaded"
+    if not snap.get("ready"):
+        return "loading"
+    if busy and (queue.get("waiting") or 0) > 0:
+        return "queued"
+    if busy:
+        return "generating"
+    return "idle"
+
+
+def _log_row(rec: Dict[str, Any]) -> Dict[str, Any]:
+    """Map one logparse request record onto the suite's history-row shape."""
+    gen = _i(rec.get("generated"))
+    if gen is None:
+        gen = _i(rec.get("completion"))
+    prefill_s = _f(rec.get("prefill_s"))
+    prefilled = _i(rec.get("prefilled"))
+    prefill_tok_s = round(prefilled / prefill_s, 1) if (prefilled and prefill_s and prefill_s > 0) else None
+    ts_raw = rec.get("ts")
+    ts_val = None
+    if ts_raw:
+        m = re.match(r"^(\d{1,2}:\d{2}:\d{2})", str(ts_raw).strip())
+        ts_val = m.group(1) if m else None   # real engine-log timestamp only; never invented
+    return {
+        "ts": ts_val,
+        "id": rec.get("id"),
+        "prompt_tokens": _i(rec.get("prompt")),
+        "generated_tokens": gen,
+        "ttft_s": _f(rec.get("ttft_s")),
+        "prefill_tok_s": prefill_tok_s,
+        "decode_tok_s": _f(rec.get("tok_s")),
+        "duration_s": _f(rec.get("total_s")),
+        "tokens_per_round": _f(rec.get("accept_per_round")),
+        "queued_s": _f(rec.get("queued_s")),
+        "finish": rec.get("finish") or "stop",
+        "reuse": rec.get("reuse"),
+        "reused": _i(rec.get("reused")),
+        "source": "log",
+    }
+
+
+def merged_history() -> List[Dict[str, Any]]:
+    """REQUEST HISTORY from the engine log (covers proxy + direct :8014 traffic, survives restart).
+
+    Falls back to the in-memory session rows only when the log yields nothing (e.g. before the
+    first request is flushed). Newest first, capped at HISTORY_MAX — same contract as before.
+    """
+    rows = [_log_row(r) for r in LOGWATCH.recent_requests(None)]
+    rows = [r for r in rows if r.get("id")]
+    if rows:
+        for idx, row in enumerate(rows, start=1):   # true sequence number, oldest request = 1
+            row["seq"] = idx
+        rows.reverse()                    # newest first
+        return rows[:HISTORY_MAX]
+    return SESSION.history_list()
+
+
+def session_snapshot() -> Dict[str, Any]:
+    """SESSION card: real tracker when the proxy saw requests, else derived from the log."""
+    snap = SESSION.snapshot()
+    if snap.get("requests"):
+        return snap
+    rows = [_log_row(r) for r in LOGWATCH.recent_requests(HISTORY_MAX)]
+    if not rows:
+        return snap
+    dec = [r["decode_tok_s"] for r in rows if isinstance(r["decode_tok_s"], (int, float))]
+    ttf = [r["ttft_s"] for r in rows if isinstance(r["ttft_s"], (int, float))]
+    avg = lambda xs: round(sum(xs) / len(xs), 3) if xs else None
+    out = dict(snap)
+    out.update({
+        "requests": len(rows),
+        "errors": sum(1 for r in rows if r.get("finish") == "error"),
+        "prompt_tokens": sum(r["prompt_tokens"] or 0 for r in rows),
+        "generated_tokens": sum(r["generated_tokens"] or 0 for r in rows),
+        "total_s": round(sum(r["duration_s"] or 0 for r in rows), 3),
+        "decode_avg": avg(dec),
+        "ttft_avg": avg(ttf),
+        "samples": {"decode": len(dec), "ttft": len(ttf), "tpr": 0},
+        "source": "log",
+    })
+    return out
+
+
+def activity_with_log_fallback() -> List[Dict[str, Any]]:
+    """Live activity ring buffer; when empty (fresh start / proxy bypassed), seed `done`
+    rows from the engine log so the feed reflects real requests instead of showing nothing.
+    thought/reply/tool onsets remain proxy-only — the log has no token-phase granularity."""
+    acts = activity_list()
+    if acts:
+        return acts
+    rows = [_log_row(r) for r in LOGWATCH.recent_requests(ACTIVITY_MAX)]
+    out = []
+    for i, r in enumerate(reversed(rows)):          # oldest first -> increasing seq
+        out.append({
+            "seq": i + 1, "ts": None, "turn": (r.get("id") or "")[:8], "kind": "done",
+            "id": r.get("id"), "finish": r.get("finish"),
+            "prompt_tokens": r.get("prompt_tokens"), "generated_tokens": r.get("generated_tokens"),
+            "ttft_s": r.get("ttft_s"), "decode_tok_s": r.get("decode_tok_s"),
+            "tokens_per_round": r.get("tokens_per_round"), "reused": r.get("reused"),
+        })
+    return out[-ACTIVITY_MAX:]
+
+
 class ChatTap:
     """Server-side SSE tap: what this suite's own proxy saw, never what a client claims.
 
@@ -3456,6 +3742,10 @@ class ChatTap:
         self.finish: Optional[str] = None
         self.saw_done = False
         self.id: Optional[str] = None      # the engine's chatcmpl id: exact log correlation
+        self.turn = os.urandom(4).hex()    # links this request's activity rows together
+        self._saw_thought = False
+        self._saw_reply = False
+        self._tools_seen: set = set()
 
     def feed(self, line: str) -> str:
         """-> 'usage_only' (swallow), 'data' (forward), 'done' (forward) or 'ignore'."""
@@ -3488,11 +3778,32 @@ class ChatTap:
                 if not isinstance(ch, dict):
                     continue
                 delta = ch.get("delta") if isinstance(ch.get("delta"), dict) else {}
-                piece = delta.get("content") or delta.get("reasoning_content")
-                if isinstance(piece, str) and piece:
+                reasoning = delta.get("reasoning_content")
+                content = delta.get("content")
+                if isinstance(reasoning, str) and reasoning:
                     if self.first_token_at is None:
                         self.first_token_at = time.perf_counter()
                     self.tokens += 1
+                    if not self._saw_thought:
+                        self._saw_thought = True
+                        activity_push("thought", turn=self.turn)
+                if isinstance(content, str) and content:
+                    if self.first_token_at is None:
+                        self.first_token_at = time.perf_counter()
+                    self.tokens += 1
+                    if not self._saw_reply:
+                        self._saw_reply = True
+                        activity_push("reply", turn=self.turn)
+                tcs = delta.get("tool_calls")
+                if isinstance(tcs, list):
+                    for tc in tcs:
+                        if not isinstance(tc, dict):
+                            continue
+                        fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+                        key = fn.get("name") or tc.get("id")
+                        if key and key not in self._tools_seen:
+                            self._tools_seen.add(key)
+                            activity_push("tool", turn=self.turn, name=fn.get("name"))
                 fr = ch.get("finish_reason")
                 if fr:
                     self.finish = _finish_label(fr)
@@ -3598,6 +3909,15 @@ def record_chat_tap(tap: ChatTap, stats_before: int, error: Optional[str] = None
             MINMAX.observe_row(recorded)
         except Exception as exc:
             LOG.warning("minmax.observe_row failed: %s", exc)
+    try:
+        activity_push("done", turn=getattr(tap, "turn", None), id=tap.id,
+                      finish=row.get("finish"), prompt_tokens=prompt_tokens,
+                      generated_tokens=generated, ttft_s=ttft, decode_tok_s=decode_tok_s,
+                      prefill_tok_s=prefill_tok_s, tokens_per_round=tpr,
+                      reused=row.get("reused"), reuse=row.get("reuse"),
+                      duration_s=duration, error=row.get("error"))
+    except Exception as exc:
+        LOG.debug("activity done push failed: %s", exc)
     return recorded
 
 
@@ -4057,4 +4377,19 @@ if WEBUI_DIR.is_dir():
 # --------------------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    uvicorn.run(app, host=SUITE_HOST, port=SUITE_PORT, log_level="info")
+    import socket as _socket
+
+    _busy = False
+    try:
+        with _socket.create_connection(("127.0.0.1", SUITE_PORT), timeout=0.5):
+            _busy = True
+    except OSError:
+        pass
+    if _busy:
+        print(f"[suite] port {SUITE_PORT} is already in use — another suite instance is running; exiting without binding.", flush=True)
+        raise SystemExit(0)
+    try:
+        uvicorn.run(app, host=SUITE_HOST, port=SUITE_PORT, log_level="info")
+    except OSError as exc:
+        print(f"[suite] FATAL: could not bind {SUITE_HOST}:{SUITE_PORT}: {exc}", flush=True)
+        raise SystemExit(1)

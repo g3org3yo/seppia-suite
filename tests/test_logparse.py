@@ -116,6 +116,7 @@ SUMMARY2 = (
 )
 
 RECORD_KEYS = {
+    "ts",          # engine log clock "HH:MM:SS.mmm"; None when the line carried no timestamp
     "id",
     "prompt",
     "completion",
@@ -660,6 +661,11 @@ def test_real_logs():
         if startup["drafter"]["kind"] is not None:
             assert startup["drafter"]["kind"] == "dflash2", path
             assert startup["drafter"]["block"] == 8, path
+        elif startup["ready_s"] is not None:
+            # no dflash2 loader line but the engine reached its banner: the run used another
+            # drafter (MTP / suffix) - the banner names it, so this is not a truncated launch.
+            b = startup["banner"].get("drafter") or ""
+            assert any(k in b for k in ("MTP", "Suffix", "DFlash2", "dspark")), (path, b)
         else:
             assert startup["ready_s"] is None, path
         reqs = parse_requests(raw)

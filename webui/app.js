@@ -662,7 +662,7 @@
           clocks_mem_mhz: 9751, fan_pct: running ? (M.busy ? 58 : 32) : 30,
           throttle: M.busy ? 'sw_power_cap' : 'gpu_idle',
           throttle_reasons: M.busy ? ['sw_power_cap'] : ['gpu_idle'],
-          pcie_gen: 4, pcie_width: 16,
+          pcie_gen: 4, pcie_width: 16, pcie_gen_max: 4, pcie_width_max: 16,
           procs: running
             ? [{ pid: 24680, name: 'C:/seppia/win/bin/seppia.exe', vram_mib: 21178 },
                { pid: 21432, name: 'C:/Windows/SystemApps/explorer.exe', vram_mib: 214 }]
@@ -696,6 +696,12 @@
           disk: null
         },
         queue: { running: M.busy, waiting: 0, max_queue: 4 },
+        live: { phase: !running ? 'unloaded' : (M.busy ? 'generating' : 'idle'), running: running, ready: running, busy: M.busy, queued: 0 },
+        activity: [
+          { seq: 3, ts: new Date(Date.now() - 4000).toISOString(), turn: 'a1b2c3', kind: 'done', finish: 'stop', prompt_tokens: 128, generated_tokens: 96, ttft_s: 0.42, decode_tok_s: 58.3, prefill_tok_s: 412.7, tokens_per_round: 2.4, reused: 64 },
+          { seq: 2, ts: new Date(Date.now() - 5000).toISOString(), turn: 'a1b2c3', kind: 'reply' },
+          { seq: 1, ts: new Date(Date.now() - 6000).toISOString(), turn: 'a1b2c3', kind: 'thought' }
+        ],
         config: M.config,
         profiles_count: M.profiles.length
       };
@@ -888,7 +894,7 @@
 
     textOf($('#fModel'), e.model || '—');
     textOf($('#fQuant'), e.quant || '—');
-    textOf($('#fDrafter'), e.drafter || '—');
+    textOf($('#fDrafter'), drafterOf(st).kind || e.drafter || '—');
     textOf($('#fKv'), kv.format ? kv.format + ' · ' + (isFinite(gib(kv.bytes)) ? nf(gib(kv.bytes), 2) + ' GiB' : 'n/a') : '—');
     textOf($('#fReady'), isFinite(nr(e.ready_s)) ? nf(e.ready_s, 1) + ' s' : '—');
     textOf($('#fUptime'), e.running ? uptime(e.uptime_s) : '—');
@@ -899,7 +905,7 @@
     textOf($('#sTpr'), isFinite(nr(lr.spec_tokens_per_round)) && nr(lr.spec_rounds) ? nf(lr.spec_tokens_per_round, 2) : '—');
     textOf($('#sRounds'), isFinite(nr(lr.spec_rounds)) ? ni(lr.spec_rounds) : '—');
     textOf($('#sAccepted'), isFinite(nr(lr.spec_accepted_tokens)) ? ni(lr.spec_accepted_tokens) : '—');
-    textOf($('#sDrafter'), e.drafter || '—');
+    textOf($('#sDrafter'), drafterOf(st).kind || e.drafter || '—');
     renderSpecChips(st);
     renderKernel(st);
 
@@ -1086,7 +1092,7 @@
     return '<span class="req-badge">' + esc(k || '—') + '</span>';
   }
 
-  function renderHistory(rows) {
+  function renderHistory(rows, st) {
     const tbody = $('#histBody');
     if (!tbody) return;
     const count = $('#histCount');
@@ -1099,18 +1105,39 @@
     HIST_SIG = sig;
     HIST_JSON = rows;
     if (!rows.length) {
-      tbody.innerHTML = '<tr class="empty-row"><td colspan="8">no completed requests in this session</td></tr>';
+      tbody.innerHTML = '<tr class="empty-row"><td colspan="9">no completed requests in this session</td></tr>';
       return;
     }
-    tbody.innerHTML = rows.map((r) => {
+    tbody.innerHTML = rows.map((r, i) => {
       const tpr = nr(r.tokens_per_round);
+      /* prefill throughput: prefer the server-computed value, else derive from prompt tokens /
+         prefill seconds; show — when neither is available (never invent a number). */
+      let pf = nr(r.prefill_tok_s);
+      if (!isFinite(pf) && isFinite(nr(r.prompt_tokens)) && isFinite(nr(r.prefill_s)) && nr(r.prefill_s) > 0) {
+        pf = nr(r.prompt_tokens) / nr(r.prefill_s);
+      }
+      /* SEQ: server-assigned log sequence number when present, else position in the
+         newest-first list (1 = oldest visible request). */
+      const seq = isFinite(nr(r.seq)) ? nr(r.seq) : rows.length - i;
+      /* TIME: real timestamp when present; otherwise an honest elapsed estimate
+         (duration_s, else ttft + gen/decode) as a tooltip — never a fabricated clock time. */
+      let tmTitle = '';
+      if (r.ts == null || r.ts === '') {
+        let est = nr(r.duration_s);
+        if (!isFinite(est)) {
+          const tt = nr(r.ttft_s), gn = nr(r.generated_tokens), dc = nr(r.decode_tok_s);
+          if (isFinite(tt) && isFinite(gn) && isFinite(dc) && dc > 0) est = tt + gn / dc;
+        }
+        if (isFinite(est)) tmTitle = ' title="~' + nf(est, 1) + ' s elapsed (estimated)"';
+      }
       return '<tr>' +
-        '<td class="c-seq">' + esc(isFinite(nr(r.seq)) ? sc(r.seq, 0) : '—') + '</td>' +
-        '<td class="c-tm">' + esc(clockOf(r.ts)) + '</td>' +
+        '<td class="c-seq">' + esc(ni(seq)) + '</td>' +
+        '<td class="c-tm"' + tmTitle + '>' + esc(clockOf(r.ts)) + '</td>' +
         '<td class="num">' + (isFinite(nr(r.prompt_tokens)) ? ni(r.prompt_tokens) : '—') + '</td>' +
         '<td class="num">' + (isFinite(nr(r.generated_tokens)) ? ni(r.generated_tokens) : '—') + '</td>' +
-        '<td class="num">' + (isFinite(nr(r.ttft_s)) ? nf(r.ttft_s, 2) + ' s' : '—') + '</td>' +
         '<td class="num">' + (isFinite(nr(r.decode_tok_s)) ? nf(r.decode_tok_s, 1) : '—') + '</td>' +
+        '<td class="num">' + (isFinite(pf) ? nf(pf, 1) : '—') + '</td>' +
+        '<td class="num">' + (isFinite(nr(r.ttft_s)) ? nf(r.ttft_s, 2) + ' s' : '—') + '</td>' +
         '<td class="num">' + (isFinite(tpr) && tpr ? nf(tpr, 2) : '—') + '</td>' +
         '<td>' + finishBadge(r.finish) + '</td>' +
         '</tr>';
@@ -1269,6 +1296,104 @@
     }).join('');
   }
 
+  /* ------------------------------------------- Strata-style model state */
+
+  /* rated link is the headline; the live link only differs when NVML downclocks at idle */
+  function pcieLinkText(nv) {
+    const gMax = nr(nv.pcie_gen_max), wMax = nr(nv.pcie_width_max);
+    const gCur = nr(nv.pcie_gen), wCur = nr(nv.pcie_width);
+    if (isFinite(gMax) && isFinite(wMax)) {
+      let txt = 'Gen' + gMax + ' ×' + wMax;
+      if (isFinite(gCur) && (gCur < gMax || wCur < wMax)) txt += ' (cur Gen' + gCur + ' ×' + wCur + ')';
+      return txt;
+    }
+    if (isFinite(gCur) && isFinite(wCur)) return 'Gen' + gCur + ' ×' + wCur;
+    return '—';
+  }
+
+  function renderModelState(st) {
+    const e = obj(st.engine), gpu = obj(st.gpu);
+    const nv = st.nvidia && Object.keys(obj(st.nvidia)).length ? obj(st.nvidia) : gpu;
+    const sys = obj(st.system), kv = obj(st.kv), lr = obj(st.last_request);
+    const live = obj(st.live);
+
+    let phase = live.phase;                       // server-derived when present
+    if (!phase) {
+      if (e.last_error) phase = 'error';
+      else if (!e.running) phase = 'unloaded';
+      else if (!e.ready) phase = 'loading';
+      else if (e.busy) phase = 'generating';
+      else phase = 'idle';
+    }
+    const LABELS = { idle: 'Idle', unloaded: 'Unloaded', loading: 'Reading / loading', queued: 'Queued', generating: 'Generating', error: 'Error' };
+    textOf($('#msPhase'), LABELS[phase] || phase);
+    const chip = $('#msPhaseChip');
+    if (chip) chip.className = 'chip' + (phase === 'error' ? ' bad' : (phase === 'generating' || phase === 'loading') ? ' good' : phase === 'queued' ? ' partial' : '');
+    const q = nr(live.queued);
+    textOf($('#msSub'), phase === 'unloaded' ? 'engine not running'
+      : phase === 'loading' ? 'loading model…'
+      : isFinite(q) && q > 0 ? q + ' queued'
+      : (e.model || ''));
+
+    /* context fill: cached prefix + reading (fresh prompt) + answer, out of the window */
+    const kvUsed = nr(kv.used_tokens), kvMax = nr(kv.max_tokens);
+    const reused = isFinite(nr(lr.reused_tokens)) ? nr(lr.reused_tokens) : (isFinite(nr(lr.reused)) ? nr(lr.reused) : 0);
+    const prompt = nr(lr.prompt_tokens), gen = nr(lr.generated_tokens);
+    const used = isFinite(kvUsed) ? Math.min(kvUsed, isFinite(kvMax) ? kvMax : kvUsed) : 0;
+    const cached = Math.max(0, Math.min(reused, used));
+    const reading = Math.max(0, Math.min((isFinite(prompt) ? prompt : 0) - reused, used - cached));
+    const answer = Math.max(0, Math.min(isFinite(gen) ? gen : 0, used - cached - reading));
+    const free = isFinite(kvMax) ? Math.max(0, kvMax - used) : 0;
+    stackWidths([
+      { el: '#msSegCached', v: cached }, { el: '#msSegRead', v: reading },
+      { el: '#msSegAns', v: answer }, { el: '#msSegFree', v: free }
+    ], used + free);
+    textOf($('#msLegCached'), ni(cached));
+    textOf($('#msLegRead'), ni(reading));
+    textOf($('#msLegAns'), ni(answer));
+    textOf($('#msLegFree'), ni(free));
+    textOf($('#msCtxTag'), isFinite(kvMax) && kvMax > 0
+      ? ni(used) + ' / ' + ni(kvMax) + ' tok · ' + nf(pctOf(used, kvMax), 1) + ' %' : '—');
+
+    const vu = gib(gpu.vram_used_bytes), vt = gib(gpu.vram_total_bytes);
+    textOf($('#msVram'), isFinite(vu) ? nf(vu, 1) + ' GiB' : '—');
+    textOf($('#msVramFoot'), isFinite(vt) && vt > 0 ? nf(pctOf(gpu.vram_used_bytes, gpu.vram_total_bytes), 0) + ' % of ' + nf(vt, 1) + ' GiB' : 'no sample');
+    const ru = gib(sys.ram_used_bytes), rt = gib(sys.ram_total_bytes);
+    textOf($('#msRam'), isFinite(ru) ? nf(ru, 1) + ' GiB' : '—');
+    textOf($('#msRamFoot'), isFinite(rt) && rt > 0 ? nf(pctOf(sys.ram_used_bytes, sys.ram_total_bytes), 0) + ' % of ' + nf(rt, 1) + ' GiB' : '—');
+    textOf($('#msTemp'), isFinite(nr(nv.temp_c)) ? nr(nv.temp_c) + ' °C' : '—');
+    textOf($('#msTempFoot'), isFinite(nr(nv.util_pct)) ? nr(nv.util_pct) + ' % util' : '—');
+
+    const rows = historyOf(st); let rp = 0, rr = 0;
+    rows.forEach((r) => { rp += nr(r.prompt_tokens) || 0; rr += nr(r.reused) || 0; });
+    textOf($('#msReuse'), ni(rr));
+    textOf($('#msReuseFoot'), rp > 0 ? nf((rr / rp) * 100, 0) + ' % hit · last ' + ni(isFinite(nr(lr.reused_tokens)) ? nr(lr.reused_tokens) : 0) : 'no requests yet');
+
+    textOf($('#msPcie'), pcieLinkText(nv));
+    const gMax = nr(nv.pcie_gen_max), gCur = nr(nv.pcie_gen);
+    textOf($('#msPcieFoot'), isFinite(gMax) && isFinite(gCur) && gCur < gMax
+      ? 'idle downclock — rated Gen' + gMax : 'link active');
+  }
+
+  function renderHistSummary(st) {
+    const el = $('#histSummary');
+    if (!el) return;
+    const rows = historyOf(st);
+    if (!rows.length) { textOf(el, ''); return; }
+    let dec = 0, dc = 0, tt = 0, tc = 0, tok = 0, prompt = 0, reused = 0;
+    rows.forEach((r) => {
+      if (isFinite(nr(r.decode_tok_s))) { dec += nr(r.decode_tok_s); dc++; }
+      if (isFinite(nr(r.ttft_s))) { tt += nr(r.ttft_s); tc++; }
+      tok += nr(r.generated_tokens) || 0; prompt += nr(r.prompt_tokens) || 0; reused += nr(r.reused) || 0;
+    });
+    const parts = [ni(rows.length) + ' requests'];
+    if (dc) parts.push('avg decode ' + nf(dec / dc, 1) + ' tok/s');
+    if (tc) parts.push('avg TTFT ' + nf(tt / tc, 2) + ' s');
+    parts.push(ni(tok) + ' tokens generated');
+    if (prompt > 0) parts.push('KV hit ' + nf((reused / prompt) * 100, 0) + ' %');
+    textOf(el, parts.join('  ·  '));
+  }
+
   function renderTelemetry(st) {
     const e = obj(st.engine), gpu = obj(st.gpu);
     const nv = st.nvidia && Object.keys(obj(st.nvidia)).length ? obj(st.nvidia) : gpu;
@@ -1312,7 +1437,7 @@
     }
 
     /* ---- 2. request history ---- */
-    renderHistory(historyOf(st));
+    renderHistory(historyOf(st), st);
 
     /* ---- 3. engine spec ---- */
     const cc = isFinite(nr(e.cc)) ? nr(e.cc) : nr(gpu.cc);
@@ -1419,8 +1544,7 @@
     textOf($('#gxSm'), isFinite(nr(nv.clocks_sm_mhz)) ? ni(nv.clocks_sm_mhz) + ' MHz' : '—');
     textOf($('#gxMem'), isFinite(nr(nv.clocks_mem_mhz)) ? ni(nv.clocks_mem_mhz) + ' MHz' : '—');
     textOf($('#gxFan'), isFinite(nr(nv.fan_pct)) ? nr(nv.fan_pct) + ' %' : '—');
-    textOf($('#gxPcie'), isFinite(nr(nv.pcie_gen)) && isFinite(nr(nv.pcie_width))
-      ? 'gen' + nr(nv.pcie_gen) + ' ×' + nr(nv.pcie_width) : '—');
+    textOf($('#gxPcie'), pcieLinkText(nv));
     textOf($('#gxVram'), isFinite(gib(nv.vram_used_bytes)) && isFinite(gib(nv.vram_total_bytes))
       ? nf(gib(nv.vram_used_bytes), 1) + ' / ' + nf(gib(nv.vram_total_bytes), 1) + ' GiB' : '—');
     renderThrottle(nv.throttle, nv.throttle_reasons);
@@ -1449,6 +1573,10 @@
 
     /* ---- 8. log telemetry ---- */
     renderLogTelemetry(lgs);
+
+    /* ---- 9. Strata-style model state bar ---- */
+    renderModelState(st);
+    renderHistSummary(st);
   }
 
   function renderOffline(err) {
@@ -2114,46 +2242,48 @@
     window.addEventListener('hashchange', () => showView(location.hash.slice(1)));
   }
 
-  function wireTele() {
-    const btn = $('#histCopy');
-    if (!btn) return;
-    const label = btn.querySelector('span');
-    btn.addEventListener('click', async () => {
-      const rows = HIST_JSON || [];
-      const text = JSON.stringify(rows, null, 2);
-      let ok = false;
-      try {
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          await navigator.clipboard.writeText(text);
-          ok = true;
-        }
-      } catch (err) { ok = false; }
-      if (!ok) {
-        /* clipboard API needs a focused document — fall back to the hidden-textarea trick */
-        try {
-          const ta = document.createElement('textarea');
-          ta.value = text;
-          ta.setAttribute('readonly', '');
-          ta.style.position = 'fixed';
-          ta.style.top = '-1000px';
-          ta.style.opacity = '0';
-          document.body.appendChild(ta);
-          ta.select();
-          ta.setSelectionRange(0, text.length);
-          ok = document.execCommand('copy');
-          ta.remove();
-        } catch (err) { ok = false; }
-      }
-      if (!ok) {
-        toast('Copy failed — the browser blocked clipboard access', 'err');
-        return;
-      }
-      toast('Copied ' + rows.length + ' rows as JSON', 'ok');
-      if (label) {
-        textOf(label, 'Copied');
-        setTimeout(() => textOf(label, 'Copy JSON'), 1400);
-      }
+  function fallbackCopy(text) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text; ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed'; ta.style.top = '-1000px'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select(); ta.setSelectionRange(0, text.length);
+      const ok = document.execCommand('copy'); ta.remove(); return ok;
+    } catch (err) { return false; }
+  }
+  function copyTextToClipboard(text) {
+    return new Promise((resolve) => {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(() => resolve(true)).catch(() => resolve(fallbackCopy(text)));
+      } else { resolve(fallbackCopy(text)); }
     });
+  }
+
+  function wireTele() {
+    const histBtn = $('#histCopy');
+    if (histBtn) {
+      const label = histBtn.querySelector('span');
+      histBtn.addEventListener('click', async () => {
+        const rows = HIST_JSON || [];
+        const ok = await copyTextToClipboard(JSON.stringify(rows, null, 2));
+        if (!ok) { toast('Copy failed — the browser blocked clipboard access', 'err'); return; }
+        toast('Copied ' + rows.length + ' rows as JSON', 'ok');
+        if (label) { textOf(label, 'Copied'); setTimeout(() => textOf(label, 'Copy JSON'), 1400); }
+      });
+    }
+    const histExport = $('#histExport');
+    if (histExport) {
+      histExport.addEventListener('click', () => {
+        const rows = HIST_JSON || [];
+        const blob = new Blob([JSON.stringify(rows, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url; a.download = 'seppia-request-history.json';
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        toast('Exported seppia-request-history.json (' + rows.length + ' rows)', 'ok');
+      });
+    }
   }
 
   /* --------------------------------------------------------------------- boot */
@@ -2181,6 +2311,10 @@
     if (POLL_STOPPED) return;
     try { navigator.sendBeacon('/api/ui/bye'); } catch (e) {}
   });
+
+  /* normal reload / bfcache restore: heartbeat right away so the previous page's
+     CONTRACT-3 bye does not leave the engine waiting to be torn down */
+  window.addEventListener('pageshow', () => { heartbeat(); });
 
   showView(location.hash.slice(1) || 'dash');
   loadConfig();

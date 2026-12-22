@@ -21,7 +21,7 @@
 </script>
 <link rel="icon" type="image/x-icon" href="favicon.ico?v=1">
 <link rel="stylesheet" href="tokens.css?v=1">
-<link rel="stylesheet" href="app.css?v=8">
+<link rel="stylesheet" href="app.css?v=9">
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -255,6 +255,36 @@
     </div>
 
     <div class="tele-grid">
+      <!-- 0. model state (Strata-style bar + breakdown) -->
+      <article class="card panel tele-wide" id="modelStateCard">
+        <div class="panel-bar">
+          <h2>Model state</h2>
+          <div class="bar-left">
+            <span class="chip" id="msPhaseChip"><span class="k">state</span><b id="msPhase">—</b></span>
+            <span class="small muted" id="msSub"></span>
+          </div>
+          <span class="tag" id="msCtxTag">—</span>
+        </div>
+        <div style="padding:12px 16px 0">
+          <div class="stackbar" id="msCtxBar" aria-hidden="true" title="KV context fill — cached prefix + reading (prefill) + answer, out of the context window. Live token progress while a request runs.">
+            <i class="seg-1" id="msSegCached"></i><i class="seg-2" id="msSegRead"></i><i class="seg-3" id="msSegAns"></i><i class="seg-4" id="msSegFree"></i>
+          </div>
+          <div class="legend" style="margin-top:7px">
+            <span class="lg"><i class="sw seg-1"></i>cached <b id="msLegCached">—</b></span>
+            <span class="lg"><i class="sw seg-2"></i>reading <b id="msLegRead">—</b></span>
+            <span class="lg"><i class="sw seg-3"></i>answer <b id="msLegAns">—</b></span>
+            <span class="lg"><i class="sw seg-4"></i>free <b id="msLegFree">—</b></span>
+          </div>
+        </div>
+        <div class="mini-grid">
+          <div class="mini"><span class="k">vram</span><span class="v"><b id="msVram">—</b></span><span class="foot" id="msVramFoot">—</span></div>
+          <div class="mini"><span class="k">system ram</span><span class="v"><b id="msRam">—</b></span><span class="foot" id="msRamFoot">—</span></div>
+          <div class="mini"><span class="k">gpu temp</span><span class="v"><b id="msTemp">—</b></span><span class="foot" id="msTempFoot">—</span></div>
+          <div class="mini"><span class="k">kv reuse</span><span class="v"><b id="msReuse">—</b></span><span class="foot" id="msReuseFoot">—</span></div>
+          <div class="mini"><span class="k">pcie link</span><span class="v"><b id="msPcie">—</b></span><span class="foot" id="msPcieFoot">—</span></div>
+        </div>
+      </article>
+
       <!-- 1. session -->
       <article class="card panel tele-wide">
         <div class="panel-bar">
@@ -310,6 +340,9 @@
             <button class="btn btn-sm" id="histCopy" type="button">
               <svg class="ico"><use href="icons.svg#i-copy"></use></svg><span>Copy JSON</span>
             </button>
+            <button class="btn btn-sm" id="histExport" type="button">
+              <svg class="ico"><use href="icons.svg#i-download"></use></svg><span>Export</span>
+            </button>
           </div>
         </div>
         <div class="table-wrap hist-wrap">
@@ -317,14 +350,16 @@
             <thead>
               <tr>
                 <th>seq</th><th>time</th><th class="num">prompt</th><th class="num">gen</th>
-                <th class="num">ttft</th><th class="num">decode</th><th class="num">accept/rnd</th><th>finish</th>
+                <th class="num">decode</th><th class="num">prefill</th>
+                <th class="num">ttft</th><th class="num">accept/rnd</th><th>finish</th>
               </tr>
             </thead>
             <tbody id="histBody">
-              <tr class="empty-row"><td colspan="8">no completed requests in this session</td></tr>
+              <tr class="empty-row"><td colspan="9">no completed requests in this session</td></tr>
             </tbody>
           </table>
         </div>
+        <div class="panel-foot hist-summary" id="histSummary"></div>
       </article>
 
             <!-- 3. engine spec -->
@@ -371,7 +406,7 @@
           <div class="fact"><dt>SM clock</dt><dd id="gxSm">—</dd></div>
           <div class="fact"><dt>mem clock</dt><dd id="gxMem">—</dd></div>
           <div class="fact"><dt>fan</dt><dd id="gxFan">—</dd></div>
-          <div class="fact"><dt>PCIe</dt><dd id="gxPcie">—</dd></div>
+          <div class="fact"><dt>PCIe</dt><dd id="gxPcie" title="Rated link is the headline (pcie.link.gen/width.max). NVML reports the live link (…current), which downclocks to Gen1 at idle to save power — it ramps up under load.">(cur: rated max; live link downclocks at idle)</dd></div>
           <div class="fact"><dt>VRAM</dt><dd id="gxVram">—</dd></div>
         </dl>
         <div class="panel-body pad-top-0">
@@ -919,6 +954,6 @@
   </div>
 </div>
 
-<script src="app.js?v=10"></script>
+<script src="app.js?v=15"></script>
 </body>
 </html>
