@@ -21,6 +21,37 @@ file swap and can never conflict.
 ![Launch tab](docs/screenshots/launch-onclose.png)
 ![Dashboard — Chat tab](docs/screenshots/dashboard-chat.png)
 
+![Launch tab — GPU presets](docs/screenshots/launch-presets.png)
+
+**TL;DR** — point the official seppia engine at a browser: start/stop it, pick a GPU preset,
+chat through it, and watch real per-request telemetry while it runs. Close the tab and the
+engine dies with it — no orphaned `seppia.exe` holding ~21 GiB of VRAM.
+
+### Features
+
+- 🚀 **Launcher** — start / stop / restart the engine from the dashboard, or zero-window via `.vbs`
+- 📊 **Live telemetry** — decode/prefill tok/s, TTFT, VRAM, GPU temp/power/clocks, KV-cache reuse, COLD/HOT split, session + all-time MIN/MAX
+- 🎛️ **GPU presets** — six Qwen4-35B-A3B launch profiles, one per VRAM tier (8 → 32 GB)
+- 🔒 **Clean lifecycle** — Windows Job Object + dashboard heartbeat: closing the tab frees VRAM, killing the supervisor kills the engine
+- 🧬 **Q6_K LoRA merge tools** — patch the Multilingual-Fix adapter into the model's `lm_head`, originals untouched
+- 🛡️ **Language guard** — optional suite-side filter for CJK/Cyrillic leaks in Greek replies
+- ✅ **109 tests**, plain Python — no pytest needed
+
+Measured on an RTX 3090 over 334 real requests: hybrid drafter averages **264.9 tok/s** decode
+at 262K context ([Benchmarks](#benchmarks) — vendor/reference numbers are kept separate, never mixed in).
+
+## Contents
+
+- [Why a companion repository, not a fork](#why-a-companion-repository-not-a-fork)
+- [Requirements](#requirements) · [Install](#install) · [Desktop shortcut](#desktop-shortcut-with-the-icon)
+- [Zero-window launch](#zero-window-launch) · [Engine & model discovery](#how-the-suite-finds-the-engine-and-the-models)
+- [Launch presets](#launch-presets-qwen4-across-gpu-tiers) · [Benchmarks](#benchmarks) · [Gotchas](#before-you-download--gotchas)
+- [Files](#files) · [Language drift & the LoRA merge](#language-drift-cjk-code-switching)
+- [Troubleshooting](#troubleshooting) · [Clean shutdown](#closing-the-launcher-cleanly) · [MIN/MAX telemetry](#min--max-telemetry)
+- [HTTP API](#http-api) · [Telemetry sources](#telemetry-where-each-number-comes-from) · [Engine quirks](#known-engine-quirks-the-code-works-around)
+- [Updating seppia](#updating-the-official-seppia) · [License](#license)
+
+
 ## Why a companion repository, not a fork
 
 The official seppia ships as a **release archive** (`seppia-windows-x86_64-cu134.zip` ≈ 573 MB +
