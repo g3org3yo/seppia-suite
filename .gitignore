@@ -5,6 +5,8 @@ logs/
 *.log
 telemetry_minmax_history.json
 telemetry_minmax_history.json.tmp
+telemetry_minmax_seen_ids.json
+telemetry_minmax_seen_ids.json.tmp
 
 # the real config holds this machine's model paths; the .example files are the template
 config/launcher_config.json

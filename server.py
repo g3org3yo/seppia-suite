@@ -2585,6 +2585,74 @@ if _HAVE_MINMAX:
     except Exception as exc:                       # pragma: no cover
         LOG.warning("min/max telemetry disabled (init failed): %s", exc)
 
+# Request ids already folded into MINMAX (dedupe between the chat-tap path and the
+# log-recovery path, and across suite restarts -- the all-time scope persists).
+# Dict used as an insertion-ordered set: key order == first-seen order, so the
+# 20k cap evicts the OLDEST ids, never arbitrary ones.
+_MINMAX_SEEN_PATH = BASE_DIR / "telemetry_minmax_seen_ids.json"
+_MINMAX_SEEN: dict = {}
+_MINMAX_SEEN_LOCK = threading.Lock()
+_MINMAX_SAVE_LOCK = threading.Lock()
+_MINMAX_SEEN_LOADED = False
+_MINMAX_SEEN_NEW = 0
+
+
+def _minmax_load_seen() -> None:
+    global _MINMAX_SEEN_LOADED
+    with _MINMAX_SEEN_LOCK:
+        if _MINMAX_SEEN_LOADED:
+            return
+        try:
+            data = json.loads(_MINMAX_SEEN_PATH.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                for x in data[-20000:]:
+                    _MINMAX_SEEN[str(x)] = None
+        except Exception:
+            pass
+        _MINMAX_SEEN_LOADED = True
+
+
+def _minmax_save_seen(force: bool = False) -> None:
+    global _MINMAX_SEEN_NEW
+    with _MINMAX_SAVE_LOCK:
+        with _MINMAX_SEEN_LOCK:
+            if _MINMAX_SEEN_NEW < 50 and not force:
+                return
+            _MINMAX_SEEN_NEW = 0
+            keep = list(_MINMAX_SEEN)[-20000:]   # insertion order: oldest evicted first
+        try:
+            tmp = _MINMAX_SEEN_PATH.with_suffix(".tmp")
+            tmp.write_text(json.dumps(keep), encoding="utf-8")
+            os.replace(tmp, _MINMAX_SEEN_PATH)
+        except Exception:
+            pass
+
+
+def _minmax_observe_once(row: Dict[str, Any], rid: Any) -> None:
+    """Deduplicate and observe atomically against concurrent polls and proxy completions."""
+    global _MINMAX_SEEN_NEW
+    if MINMAX is None or not rid:
+        return
+    _minmax_load_seen()
+    with _MINMAX_SEEN_LOCK:
+        if rid in _MINMAX_SEEN:
+            return
+        _MINMAX_SEEN[rid] = None
+        _MINMAX_SEEN_NEW += 1
+        try:
+            MINMAX.observe_row(row)
+        except Exception as exc:
+            LOG.warning("minmax.observe_row failed: %s", exc)
+    _minmax_save_seen()
+
+
+def _minmax_ingest_log_rows(rows: List[Dict[str, Any]]) -> None:
+    """Fold log-recovered history rows into MINMAX once each (proxy + direct :8014 traffic)."""
+    if MINMAX is None or not rows:
+        return
+    for row in rows:
+        _minmax_observe_once(row, row.get("id"))
+
 SUITE_JOB = None
 if _HAVE_LIFECYCLE and EngineJob is not None:
     try:
@@ -2668,6 +2736,10 @@ def cleanup_engine(reason: str) -> Dict[str, Any]:
             MINMAX.shutdown()
         except Exception:
             pass
+    try:
+        _minmax_save_seen(force=True)
+    except Exception:
+        pass
     out["at"] = iso_now()
     return out
 
@@ -3674,6 +3746,7 @@ def merged_history() -> List[Dict[str, Any]]:
     rows = [_log_row(r) for r in LOGWATCH.recent_requests(None)]
     rows = [r for r in rows if r.get("id")]
     if rows:
+        _minmax_ingest_log_rows(rows)   # fold log-recovered traffic into MINMAX once each
         for idx, row in enumerate(rows, start=1):   # true sequence number, oldest request = 1
             row["seq"] = idx
         rows.reverse()                    # newest first
@@ -3905,10 +3978,9 @@ def record_chat_tap(tap: ChatTap, stats_before: int, error: Optional[str] = None
         row["error"] = str(error)[:200]
     recorded = SESSION.record(row)
     if MINMAX is not None:
-        try:
-            MINMAX.observe_row(recorded)
-        except Exception as exc:
-            LOG.warning("minmax.observe_row failed: %s", exc)
+        _rid = (exact or {}).get("id") or getattr(tap, "id", None)
+        if _rid:
+            _minmax_observe_once(recorded, _rid)
     try:
         activity_push("done", turn=getattr(tap, "turn", None), id=tap.id,
                       finish=row.get("finish"), prompt_tokens=prompt_tokens,
