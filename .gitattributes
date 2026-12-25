@@ -2,5 +2,6 @@
 *.bat text eol=crlf
 *.ps1 text eol=crlf
 *.cmd text eol=crlf
+linux-start text eol=lf
 *.png binary
 *.woff2 binary

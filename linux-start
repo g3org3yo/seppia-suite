@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# Seppia Suite - Linux/CachyOS twin of Start_Seppia_Launcher.bat
+# Same flow: find a python with fastapi/uvicorn/requests/psutil -> spawn server.py
+# detached -> mirror its log until http://127.0.0.1:8470 answers -> open dashboard.
+# Engine: the NATIVE linux seppia (cu134) extracted once to ~/seppia from ../dist.
+# No wine needed - same binary family, bare-metal CUDA (faster than the Windows build).
+
+set -u
+
+SUITE_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+cd "$SUITE_DIR" || exit 1
+
+SEPPIA_ROOT="$(dirname "$SUITE_DIR")"            # .../seppia  (win/ linux/ dist/)
+FMOUNT="$(dirname "$(dirname "$SEPPIA_ROOT")")"  # root of the NTFS drive holding Projects/ (F: on Windows)
+ENGINE_HOME="$HOME/seppia"                       # native engine lives on btrfs, never on NTFS
+PORT=8470
+URL="http://127.0.0.1:$PORT/"
+LOG="logs/suite.console.log"
+WAIT_S=40
+
+say() { printf '%s\n' "$*"; }
+
+port_open() { (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null; }
+
+open_browser() {
+    xdg-open "$URL" >/dev/null 2>&1 \
+        || "$PY" -c 'import sys,webbrowser; webbrowser.open(sys.argv[1])' "$URL" >/dev/null 2>&1
+}
+
+say "================================================================"
+say "  Seppia Suite - launcher + dashboard (Linux)"
+say "  backend : $URL"
+say "  folder  : $SUITE_DIR"
+say "================================================================"
+
+mkdir -p logs
+
+# ---- 1) interpreter that really has fastapi/uvicorn/requests/psutil ----
+PY=""
+for cand in "$SUITE_DIR/.venv-linux/bin/python" "$HOME/hermes-linux/.venv/bin/python" "$(command -v python3 2>/dev/null)"; do
+    [ -n "$cand" ] && [ -x "$cand" ] || continue
+    if "$cand" -c "import fastapi, uvicorn, requests, psutil" >/dev/null 2>&1; then PY="$cand"; break; fi
+done
+if [ -z "$PY" ]; then
+    command -v python3 >/dev/null 2>&1 || { say "[ERROR] python3 not found - install Python 3.11+"; exit 1; }
+    say "[setup] creating .venv-linux (one time) ..."
+    python3 -m venv "$SUITE_DIR/.venv-linux" || exit 1
+    "$SUITE_DIR/.venv-linux/bin/pip" install --quiet fastapi uvicorn requests psutil || exit 1
+    PY="$SUITE_DIR/.venv-linux/bin/python"
+fi
+say "[ok] interpreter: $PY"
+
+# ---- 2) native engine: extract ../dist tarball to ~/seppia once --------
+if [ ! -x "$ENGINE_HOME/bin/seppia" ]; then
+    TAR="$SEPPIA_ROOT/dist/seppia-linux-x86_64-cu134.tar.gz"
+    [ -f "$TAR" ] || { say "[ERROR] engine tarball missing: $TAR"; exit 1; }
+    say "[setup] extracting engine to $ENGINE_HOME (one time) ..."
+    mkdir -p "$ENGINE_HOME" || exit 1
+    tar -xzf "$TAR" -C "$ENGINE_HOME" || exit 1
+    chmod +x "$ENGINE_HOME/bin/seppia" 2>/dev/null
+fi
+export SEPPIA_HOME="$ENGINE_HOME"
+export LD_LIBRARY_PATH="$ENGINE_HOME/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+"$ENGINE_HOME/bin/seppia" --version >/dev/null 2>&1 \
+    || say "[warn] seppia --version failed - cu134 needs an nvidia driver 580+"
+
+# ---- 3) profiles keep Windows paths (F:/Projects/...) -------------------
+# server.py checks model_path from this folder, the engine from its own bin dir;
+# an "F:" symlink in both places makes those paths resolve without touching config.
+rm -rf -- "$SUITE_DIR/F:" "$ENGINE_HOME/bin/F:"
+ln -s "$FMOUNT" "$SUITE_DIR/F:"
+ln -s "$FMOUNT" "$ENGINE_HOME/bin/F:"
+
+# ---- 4) already running? just open the dashboard ------------------------
+if port_open; then
+    say "[suite] already running on $URL - opening dashboard"
+    open_browser
+    say "[suite] done (existing server kept)"
+    exit 0
+fi
+
+# ---- 5) spawn server.py detached, mirror its log until :8470 answers ---
+pos=$(stat -c %s "$LOG" 2>/dev/null || echo 0)
+setsid nohup "$PY" server.py >>"$LOG" 2>&1 </dev/null &
+say "[suite] starting server.py ..."
+t0=$(date +%s)
+while :; do
+    sz=$(stat -c %s "$LOG" 2>/dev/null || echo 0)
+    if [ "$sz" -gt "$pos" ]; then tail -c "+$((pos + 1))" "$LOG"; pos=$sz; fi
+    if port_open; then
+        say "[suite] ready in $(( $(date +%s) - t0 ))s - opening $URL"
+        open_browser
+        say "[suite] done"
+        exit 0
+    fi
+    [ $(( $(date +%s) - t0 )) -ge "$WAIT_S" ] && break
+    sleep 0.4
+done
+say "[suite] ERROR: backend did not answer on $URL after ${WAIT_S}s"
+say "[suite] last lines of $LOG:"
+tail -n 25 "$LOG"
+exit 1

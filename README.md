@@ -19,6 +19,7 @@ file swap and can never conflict.
 ```
 
 ![Launch tab](docs/screenshots/launch-onclose.png)
+![Dashboard — Chat tab](docs/screenshots/dashboard-chat.png)
 
 ## Why a companion repository, not a fork
 
