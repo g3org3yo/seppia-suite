@@ -18,7 +18,6 @@ file swap and can never conflict.
 └─ <suite folder>\             ← this repository
 ```
 
-![Launch tab](docs/screenshots/launch-onclose.png)
 ![Dashboard — Chat tab](docs/screenshots/dashboard-chat.png)
 
 ![Launch tab — GPU presets](docs/screenshots/launch-presets.png)
@@ -433,6 +432,8 @@ grace, or the job object (see [Zero-window launch](#zero-window-launch)).
 
 The dashboard is a browser tab; the supervisor is the process behind it. Every close path stops the
 engine so ~21 GiB of VRAM go back to the desktop instead of an orphaned `seppia.exe`:
+
+![On Close settings — stop engine when the launcher closes](docs/screenshots/launch-onclose.png)
 
 | trigger | mechanism |
 |---|---|
